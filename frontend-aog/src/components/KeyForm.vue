@@ -15,6 +15,7 @@
  * send, or null to send nothing (a normal key, or an unchanged multiple).
  */
 import { computed, reactive, ref, useId, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
 import Icon from './Icon.vue'
@@ -22,11 +23,12 @@ import CommunityLink from './CommunityLink.vue'
 import { useAdminContact } from '@/lib/contact'
 import { feeRate, groupLabel, groupRate, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { checkCap, groupAskRange, isAskGroup, listPercent, listPercentTimes, priceText, rateUnits, samePrice } from '@/lib/market'
-import { isAllowedPlatform } from '@/lib/platforms'
+import { isAllowedPlatform, isSupportedPlatform, PLATFORM_META, PLATFORM_ORDER, type PlatformVisibility, type SupportedPlatform } from '@/lib/platforms'
 import { modelRateItems } from '@/lib/modelRates'
 import { checkResaleRate, isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleExample, resaleGroupUnsupported, resaleRateText } from '@/lib/resale'
 import { codePointLength, KEY_NAME_MAX } from '@/lib/textLength'
 import { NO_DATA, planSupply, useStatusRead } from '@/lib/statusLadder'
+import { useAppStore } from '@/stores/app'
 
 export interface KeyFormValue {
   name: string
@@ -76,17 +78,47 @@ const props = defineProps<{
   ratesState?: 'loading' | 'ok' | 'failed'
   /** After a "resale turned off" refusal, the settings are being read again ('checking') or that read failed. */
   resaleHold?: 'checking' | 'failed' | null
+  /** Optional platform visibility override (defaults to reactive app store platformVisibility). */
+  platformVisibility?: PlatformVisibility
 }>()
 const emit = defineEmits<{ submit: [value: KeyFormValue]; cancel: []; 'retry-rates': []; 'recheck-resale': [] }>()
 const { t } = useI18n()
 const needsAdmin = useAdminContact()
+const activePinia = getActivePinia()
+const app = activePinia ? useAppStore(activePinia) : null
+const visibility = computed<PlatformVisibility>(() => props.platformVisibility ?? app?.platformVisibility ?? {})
+
+interface PlanSection {
+  platform: SupportedPlatform
+  label: string
+  groups: Group[]
+}
+
+const planSections = computed<PlanSection[]>(() => {
+  const byPlatform = new Map<SupportedPlatform, Group[]>()
+  for (const g of props.groups) {
+    if (!isSupportedPlatform(g.platform)) continue
+    const list = byPlatform.get(g.platform)
+    if (list) list.push(g)
+    else byPlatform.set(g.platform, [g])
+  }
+  return PLATFORM_ORDER.filter((p) => byPlatform.has(p)).map((p) => ({
+    platform: p,
+    label: PLATFORM_META[p].displayName,
+    groups: byPlatform.get(p)!
+  }))
+})
+
+/** Group plans under platform section headers only when offered groups span 2+ distinct platforms. */
+const multiPlatformPlans = computed(() => planSections.value.length > 1)
+const firstListedGroupId = computed(() => (multiPlatformPlans.value ? planSections.value[0]?.groups[0]?.id : props.groups[0]?.id) ?? null)
 
 const k = props.initial
 const uid = useId()
 const form = reactive<KeyFormValue>({
   // A new key starts with a usable name, so creating one needs no typing.
   name: k ? (k.name ?? '') : t('keys.defaultName'),
-  group_id: k?.group_id ?? props.groups[0]?.id ?? null,
+  group_id: k?.group_id ?? firstListedGroupId.value,
   quota: k?.quota ? k.quota : null,
   expires_in_days: null,
   max_concurrency: k?.max_concurrency ?? null,
@@ -113,9 +145,9 @@ const moreId = `${uid}-limits`
 const currentOther = computed(() => {
   const id = k?.group_id
   if (!id || props.groups.some((g) => g.id === id)) return null
-  // Off the list for another reason (disabled, subscription ended): a Claude group keeps its name.
+  // Off the list for another reason (disabled, subscription ended): a supported-platform group keeps its name.
   const platform = k?.group?.platform
-  if (platform && !isAllowedPlatform(platform)) return { id, name: t('keys.otherGroup') }
+  if (platform && !isAllowedPlatform(platform, visibility.value)) return { id, name: t('keys.otherGroup') }
   return { id, name: (k?.group ? groupLabel(k.group, t) : '') || `#${id}` }
 })
 /**
@@ -178,10 +210,10 @@ function planModelRates(g: Partial<Group> | null | undefined): string {
     .map((p) => p.line + p.example)
     .join(' · ')
 }
-/** The key's own group when it is kept as a neutral option (not in `groups`); none for another platform (named neutrally too). */
+/** The key's own group when it is kept as a neutral option (not in `groups`); none for an unsupported platform (named neutrally too). */
 const currentOtherRates = computed(() => {
   const g = k?.group
-  if (!currentOther.value || !g || g.id !== currentOther.value.id || (g.platform && !isAllowedPlatform(g.platform))) return ''
+  if (!currentOther.value || !g || g.id !== currentOther.value.id || (g.platform && !isAllowedPlatform(g.platform, visibility.value))) return ''
   return planModelRates(g)
 })
 /** Some plan has a model multiple (else no plan line mentions one). */
@@ -472,25 +504,53 @@ function submit(): void {
           <span class="text-sm font-medium">{{ currentOther.name }}</span>
           <span v-if="currentOtherRates" class="basis-full text-xs text-ink-2 sm:pl-[1.5625rem]" data-testid="key-plan-model-rate">{{ currentOtherRates }}</span>
         </label>
-        <label
-          v-for="g in groups"
-          :key="g.id"
-          class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
-          data-testid="key-plan-option"
-        >
-          <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
-          <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
-          <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
-          <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
-            <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
-            <template v-if="planModelParts(g).length">
-              ·
-              <span class="num" data-testid="key-plan-model-rate"
-                ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
-              >
-            </template>
-          </span>
-        </label>
+        <template v-if="multiPlatformPlans">
+          <div v-for="sec in planSections" :key="sec.platform" :data-testid="`key-plan-section-${sec.platform}`" class="border-b border-rule last:border-b-0">
+            <div class="border-b border-rule-soft bg-shell px-2 py-1.5 text-xs font-medium text-ink-2" :data-testid="`key-plan-section-header-${sec.platform}`">
+              {{ sec.label }}
+            </div>
+            <label
+              v-for="g in sec.groups"
+              :key="g.id"
+              class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
+              data-testid="key-plan-option"
+            >
+              <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
+              <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
+              <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
+              <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
+                <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
+                <template v-if="planModelParts(g).length">
+                  ·
+                  <span class="num" data-testid="key-plan-model-rate"
+                    ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
+                  >
+                </template>
+              </span>
+            </label>
+          </div>
+        </template>
+        <template v-else>
+          <label
+            v-for="g in groups"
+            :key="g.id"
+            class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
+            data-testid="key-plan-option"
+          >
+            <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
+            <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
+            <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
+            <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
+              <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
+              <template v-if="planModelParts(g).length">
+                ·
+                <span class="num" data-testid="key-plan-model-rate"
+                  ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
+                >
+              </template>
+            </span>
+          </label>
+        </template>
       </div>
       <!-- A pre-discount example for owner-priced plans only: the final charge (user / account discounts) is in the usage detail. -->
       <p v-if="askGroup && anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>

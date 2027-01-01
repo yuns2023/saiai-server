@@ -20,43 +20,69 @@ import { useAppStore } from '@/stores/app'
 
 enableAutoUnmount(afterEach)
 
-describe('AOG Antigravity isolation regression', () => {
-  it('exposes zero Antigravity picker options or setup commands with real groupsApi.available() and ConnectPanel when antigravity_user_visible_enabled is true', async () => {
-    const agyGroup = {
-      id: 99, name: 'AGY Self Use', platform: 'antigravity', status: 'active',
-      rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
-    } as Group
-    const claudeGroup = {
-      id: 1, name: 'Claude', platform: 'anthropic', status: 'active',
-      rate_multiplier: 1, hosted_usage_enabled: false
-    } as Group
-    const agyKey = {
-      id: 101, name: 'My AGY Key', key: 'TEST_ONLY_AGY_KEY_VALUE', group_id: 99, group: agyGroup,
-      status: 'active', quota: 0, quota_used: 0
-    } as unknown as ApiKey
+const claudeGroup = {
+  id: 1, name: 'Claude Std', platform: 'anthropic', status: 'active',
+  rate_multiplier: 1, hosted_usage_enabled: false
+} as Group
+const codexGroup = {
+  id: 2, name: 'Codex Std', platform: 'openai', status: 'active',
+  rate_multiplier: 1, hosted_usage_enabled: false
+} as Group
+const agyGroup = {
+  id: 99, name: 'AGY Self Use', platform: 'antigravity', status: 'active',
+  rate_multiplier: 1, market_tier: false, hosted_usage_enabled: false
+} as Group
+const grokGroup = {
+  id: 100, name: 'Grok Std', platform: 'grok', status: 'active',
+  rate_multiplier: 1, hosted_usage_enabled: false
+} as Group
+const geminiGroup = {
+  id: 101, name: 'Retired Gemini', platform: 'gemini', status: 'active',
+  rate_multiplier: 1, hosted_usage_enabled: false
+} as Group
 
+const codexKey = {
+  id: 100, name: 'My Codex Key', key: 'TEST_ONLY_CODEX_KEY_VALUE', group_id: 2, group: codexGroup,
+  status: 'active', quota: 0, quota_used: 0
+} as unknown as ApiKey
+const agyKey = {
+  id: 101, name: 'My AGY Key', key: 'TEST_ONLY_AGY_KEY_VALUE', group_id: 99, group: agyGroup,
+  status: 'active', quota: 0, quota_used: 0
+} as unknown as ApiKey
+const grokKey = {
+  id: 102, name: 'My Grok Key', key: 'TEST_ONLY_GROK_KEY_VALUE', group_id: 100, group: grokGroup,
+  status: 'active', quota: 0, quota_used: 0
+} as unknown as ApiKey
+
+function mockBackend(items: ApiKey[]) {
+  http.get.mockReset().mockImplementation(async (url: string) => {
+    if (url === '/keys') {
+      return { data: { items, page: 1, pages: 1, total: items.length } }
+    }
+    if (url === '/groups/available') {
+      return { data: [claudeGroup, codexGroup, agyGroup, grokGroup, geminiGroup] }
+    }
+    if (url === '/groups/rates') {
+      return { data: {} }
+    }
+    return { data: null }
+  })
+}
+
+describe('AOG switch-gated platform visibility regression', () => {
+  it('switches off/absent: exposes zero Antigravity/Grok picker options or setup commands, while Codex works with --codex-only / -CodexOnly', async () => {
     expect(isAllowedPlatform('antigravity')).toBe(false)
+    expect(isAllowedPlatform('grok')).toBe(false)
+    expect(isAllowedPlatform('openai')).toBe(true)
 
-    http.get.mockImplementation(async (url: string) => {
-      if (url === '/keys') {
-        return { data: { items: [agyKey], page: 1, pages: 1, total: 1 } }
-      }
-      if (url === '/groups/available') {
-        return { data: [agyGroup, claudeGroup] }
-      }
-      if (url === '/groups/rates') {
-        return { data: {} }
-      }
-      return { data: null }
-    })
+    mockBackend([codexKey, agyKey, grokKey])
 
     const pinia = createPinia()
     setActivePinia(pinia)
     const appStore = useAppStore()
     appStore.settings = {
       site_name: 'AOG',
-      api_base_url: 'https://gw.example.com',
-      antigravity_user_visible_enabled: true
+      api_base_url: 'https://gw.example.com'
     } as PublicSettings
     i18n.global.locale.value = 'zh'
 
@@ -65,24 +91,122 @@ describe('AOG Antigravity isolation regression', () => {
     })
     await flushPromises()
 
-    // Click Connect on the Antigravity key to mount the real ConnectPanel:
-    // it must show connect-unsupported with zero setup commands.
+    // Antigravity key shows connect-unsupported and zero setup commands.
     await w.get('[data-testid="key-connect-101"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(true)
     expect(w.find('pre').exists()).toBe(false)
-    expect(w.text()).not.toContain('init-antigravity')
     expect(w.text()).not.toContain('setup.sh')
     expect(w.text()).not.toContain('setup.ps1')
+    expect(w.text()).not.toContain('--antigravity-only')
 
-    // Open create-key form and verify the real groupsApi.available() filtered picker
-    // offers ONLY Claude and excludes the Antigravity group.
+    // Grok key also shows connect-unsupported and zero setup commands.
+    await w.get('[data-testid="key-connect-102"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(true)
+    expect(w.find('pre').exists()).toBe(false)
+    expect(w.text()).not.toContain('--grok-only')
+
+    // Codex key generates --codex-only (unix) and -CodexOnly (Windows).
+    await w.get('[data-testid="key-connect-100"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(false)
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("--codex-only --base-url 'https://gw.example.com'")
+    const winTab = w.findAll('[role="tab"]').find((t) => t.text() === 'Windows')!
+    await winTab.trigger('click')
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("-CodexOnly -BaseUrl 'https://gw.example.com'")
+
+    // Create-key picker offers Claude and Codex only, excluding Antigravity, Grok and retired Gemini.
     const newBtn = w.findAll('button').find((b) => b.text().includes(i18n.global.t('keys.new')))
     expect(newBtn).toBeDefined()
     await newBtn!.trigger('click')
     await flushPromises()
     const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
-    expect(planOptions.some((label) => label.includes('Claude'))).toBe(true)
+    expect(planOptions.some((label) => label.includes('Claude Std'))).toBe(true)
+    expect(planOptions.some((label) => label.includes('Codex Std'))).toBe(true)
     expect(planOptions.some((label) => label.includes('AGY Self Use'))).toBe(false)
+    expect(planOptions.some((label) => label.includes('Grok Std'))).toBe(false)
+    expect(planOptions.some((label) => label.includes('Retired Gemini'))).toBe(false)
+  })
+
+  it('switches on: exposes Antigravity and Grok groups and generates --antigravity-only / -AntigravityOnly and --grok-only / -GrokOnly commands', async () => {
+    mockBackend([agyKey, grokKey])
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const appStore = useAppStore()
+    appStore.settings = {
+      site_name: 'AOG',
+      api_base_url: 'https://gw.example.com',
+      antigravity_user_visible_enabled: true,
+      grok_user_visible_enabled: true
+    } as PublicSettings
+    i18n.global.locale.value = 'zh'
+
+    const w = mount(KeysView, {
+      global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true } }
+    })
+    await flushPromises()
+
+    // Antigravity ConnectPanel generates --antigravity-only / -AntigravityOnly.
+    await w.get('[data-testid="key-connect-101"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(false)
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("--antigravity-only --base-url 'https://gw.example.com'")
+    await w.findAll('[role="tab"]').find((t) => t.text() === 'Windows')!.trigger('click')
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("-AntigravityOnly -BaseUrl 'https://gw.example.com'")
+
+    // Grok ConnectPanel generates --grok-only / -GrokOnly.
+    await w.get('[data-testid="key-connect-102"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(false)
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("--grok-only --base-url 'https://gw.example.com'")
+    await w.findAll('[role="tab"]').find((t) => t.text() === 'Windows')!.trigger('click')
+    expect(w.get('[data-testid="connect-install"] pre').text()).toContain("-GrokOnly -BaseUrl 'https://gw.example.com'")
+
+    // Create-key picker includes all four enabled platforms in PLATFORM_ORDER and still excludes retired Gemini.
+    const newBtn = w.findAll('button').find((b) => b.text().includes(i18n.global.t('keys.new')))!
+    await newBtn.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid^=key-plan-section-header-]').map((h) => h.text())).toEqual([
+      'Claude Code',
+      'Codex',
+      'Antigravity',
+      'Grok'
+    ])
+    const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
+    expect(planOptions.some((label) => label.includes('AGY Self Use'))).toBe(true)
+    expect(planOptions.some((label) => label.includes('Grok Std'))).toBe(true)
+    expect(planOptions.some((label) => label.includes('Retired Gemini'))).toBe(false)
+  })
+
+  it('reactively updates available groups when publicSettings arrives after /groups/available', async () => {
+    mockBackend([agyKey])
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const appStore = useAppStore()
+    appStore.settings = null
+    i18n.global.locale.value = 'zh'
+
+    const w = mount(KeysView, {
+      global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true } }
+    })
+    await flushPromises()
+
+    // Before settings arrive: fail-closed (no Antigravity).
+    const newBtn = w.findAll('button').find((b) => b.text().includes(i18n.global.t('keys.new')))!
+    await newBtn.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(false)
+
+    // Settings arrive later enabling Antigravity: groups re-read and AGY appears.
+    appStore.settings = {
+      site_name: 'AOG',
+      api_base_url: 'https://gw.example.com',
+      antigravity_user_visible_enabled: true
+    } as PublicSettings
+    await flushPromises()
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(true)
   })
 })

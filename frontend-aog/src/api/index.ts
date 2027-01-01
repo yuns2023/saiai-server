@@ -2,7 +2,7 @@
 import { api } from './client'
 import type { Shell } from '@/lib/connect'
 import type { OAuthExchangeResponse } from '@/lib/oauth'
-import { allowedGroups } from '@/lib/platforms'
+import { allowedGroups, type PlatformVisibility } from '@/lib/platforms'
 import type {
   ApiKey,
   AuthResponse,
@@ -169,10 +169,10 @@ export const keysApi = {
 }
 
 export const groupsApi = {
-  /** Groups a key can be bound to, limited to the platforms this UI offers. */
-  async available(): Promise<Group[]> {
+  /** Groups a key can be bound to, filtered by switch-driven platform visibility (fail-closed when omitted). */
+  async available(visibility?: PlatformVisibility): Promise<Group[]> {
     const { data } = await api.get<Group[]>('/groups/available')
-    return allowedGroups(data || [])
+    return allowedGroups(data || [], visibility)
   },
   /** Per-user rate overrides keyed by group id. */
   async rates(): Promise<Record<number, number>> {

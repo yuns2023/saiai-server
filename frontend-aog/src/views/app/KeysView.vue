@@ -15,7 +15,7 @@ import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { askPercent, capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText } from '@/lib/market'
-import { isAllowedPlatform } from '@/lib/platforms'
+import { allowedGroups, isAllowedPlatform, PLATFORM_META, type SupportedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
 import { KEY_NAME_MAX } from '@/lib/textLength'
@@ -37,7 +37,8 @@ const page = ref(1)
 const pages = ref(1)
 const total = ref(0)
 const PAGE_SIZE = 20
-const groups = ref<Group[]>([])
+const rawGroups = ref<Group[]>([])
+const groups = computed(() => allowedGroups(rawGroups.value, app.platformVisibility))
 const rates = ref<Record<number, number>>({})
 const loading = ref(true)
 const failed = ref(false)
@@ -68,13 +69,23 @@ const userDiscount = computed(() => {
   return typeof d === 'number' && Number.isFinite(d) && d >= 0 && d < 1
 })
 /**
- * A key bound to a group of another platform (created before the site went
- * Claude Code only, or by an admin) is listed neutrally, without setup steps.
- * An unknown platform keeps the setup steps, as before.
+ * A key bound to a group whose platform is disabled or unsupported (for example
+ * Antigravity/Grok while its switch is off, or a retired platform) is listed
+ * neutrally without setup steps. An unknown platform keeps the setup steps.
  */
 function keySupported(k: ApiKey): boolean {
   const platform = keyGroup(k)?.platform
-  return platform === undefined || isAllowedPlatform(platform)
+  return platform === undefined || isAllowedPlatform(platform, app.platformVisibility)
+}
+
+function keyPlatform(k: ApiKey): SupportedPlatform | null {
+  const platform = keyGroup(k)?.platform
+  return isAllowedPlatform(platform, app.platformVisibility) ? platform : null
+}
+
+function keyPlatformBadge(k: ApiKey): string {
+  const p = keyPlatform(k)
+  return p ? PLATFORM_META[p].badge : ''
 }
 
 /** Group rate, or the hosting fee for hosted groups (the key's group may omit the flag; the group list has it). */
@@ -282,9 +293,17 @@ watch(creating, (v) => {
 let groupsSeq = 0
 async function loadGroups(): Promise<void> {
   const seq = ++groupsSeq
-  const gs = await groupsApi.available()
-  if (seq === groupsSeq) groups.value = gs
+  const gs = await groupsApi.available(app.platformVisibility)
+  if (seq === groupsSeq) rawGroups.value = gs
 }
+
+// If public settings arrive after /groups/available and turn a gated platform on, re-read the available groups.
+watch(
+  () => [app.antigravityVisible, app.grokVisible] as const,
+  ([a, g], [pa, pg]) => {
+    if ((a && !pa) || (g && !pg)) void loadGroups().catch(() => undefined)
+  }
+)
 
 let listSeq = 0
 /**
@@ -676,6 +695,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         :resale-enabled="resaleOn"
         :resale-hold="app.resaleHold"
         :user-discount="userDiscount"
+        :platform-visibility="app.platformVisibility"
         @retry-rates="loadRates"
         @recheck-resale="app.recheckResale"
         @submit="create" @cancel="creating = false; createError = null; router.replace({ query: {} })" />
@@ -708,8 +728,14 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         <li v-for="k in keys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
           <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(9rem,1.2fr)_minmax(14rem,2fr)_minmax(9rem,1fr)_auto] md:items-center">
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-medium">{{ k.name }}</span>
+                <span
+                  v-if="keyPlatformBadge(k)"
+                  class="inline-flex h-5 shrink-0 items-center rounded-[3px] border border-rule bg-shell px-1.5 text-2xs leading-none text-ink-2"
+                  :data-platform="keyPlatform(k)"
+                  data-testid="key-platform-badge"
+                >{{ keyPlatformBadge(k) }}</span>
                 <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
               </div>
               <div class="mt-0.5 text-xs text-ink-3">
@@ -778,6 +804,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             <ConnectPanel
               :api-key="k.key"
               :api-key-id="k.id"
+              :platform="keyPlatform(k)"
               :supported="keySupported(k)"
               :key-expired="keyExpired(k)"
               :key-disabled="k.status === 'inactive'"
@@ -786,7 +813,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             />
           </div>
           <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
+            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" :platform-visibility="app.platformVisibility" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
           </div>
         </li>
       </ul>

@@ -19,6 +19,38 @@ describe('connect', () => {
     )
   })
 
+  it('builds exact platform-specific setup flags for anthropic, openai, antigravity and grok', () => {
+    const key = 'sk-aaa_BBB-000'
+    expect(connectSnippet('https://ccyou.example/v1', key, 'unix', { platform: 'anthropic' }).command).toBe(
+      "curl -fsSL https://aitp.lol/setup.sh | bash -s -- --base-url 'https://ccyou.example' --api-key 'sk-aaa_BBB-000'"
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'powershell', { platform: 'anthropic' }).command).toBe(
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'unix', { platform: 'openai' }).command).toBe(
+      "curl -fsSL https://aitp.lol/setup.sh | bash -s -- --codex-only --base-url 'https://ccyou.example' --api-key 'sk-aaa_BBB-000'"
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'powershell', { platform: 'openai' }).command).toBe(
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -CodexOnly -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'unix', { platform: 'antigravity' }).command).toBe(
+      "curl -fsSL https://aitp.lol/setup.sh | bash -s -- --antigravity-only --base-url 'https://ccyou.example' --api-key 'sk-aaa_BBB-000'"
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'powershell', { platform: 'antigravity' }).command).toBe(
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -AntigravityOnly -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'unix', { platform: 'grok' }).command).toBe(
+      "curl -fsSL https://aitp.lol/setup.sh | bash -s -- --grok-only --base-url 'https://ccyou.example' --api-key 'sk-aaa_BBB-000'"
+    )
+    expect(connectSnippet('https://ccyou.example/v1', key, 'powershell', { platform: 'grok' }).command).toBe(
+      'powershell -c "irm https://aitp.lol/setup.ps1 | iex; Install-Aitp -GrokOnly -BaseUrl \'https://ccyou.example\' -ApiKey \'sk-aaa_BBB-000\'"'
+    )
+    // Omitted or null platform defaults to anthropic.
+    expect(connectSnippet('https://ccyou.example/v1', key, 'unix', { platform: null }).command).toBe(
+      "curl -fsSL https://aitp.lol/setup.sh | bash -s -- --base-url 'https://ccyou.example' --api-key 'sk-aaa_BBB-000'"
+    )
+  })
+
   it("quotes a key containing ' for each shell", () => {
     const key = "sk-it's"
     expect(connectSnippet('https://ccyou.example', key, 'unix').command).toBe(

@@ -7,6 +7,7 @@ import { fetchStatus, type StatusSnapshot, type StepState, type TierState } from
 import { intlLocale } from '@/i18n'
 import { listPercent } from '@/lib/market'
 import { NO_DATA, stepStateKey } from '@/lib/statusLadder'
+import { PLATFORM_META, visiblePlatforms } from '@/lib/platforms'
 import { FABLE_RATE_MULTIPLIER } from '@/lib/siteFacts'
 import { useAppStore } from '@/stores/app'
 
@@ -18,6 +19,12 @@ const CLOCK_MS = 30_000
 
 const { t } = useI18n()
 const app = useAppStore()
+const otherTools = computed(() =>
+  visiblePlatforms(app.platformVisibility)
+    .filter((p) => p !== 'anthropic')
+    .map((p) => PLATFORM_META[p].displayName)
+    .join(' · ')
+)
 
 /** loading: first read pending; ok: `data` holds a verified snapshot; disabled: 404; error: first read failed. */
 const phase = ref<'loading' | 'ok' | 'disabled' | 'error'>('loading')
@@ -206,6 +213,7 @@ const noticeWindow = computed(() => {
       </div>
 
       <template v-else-if="data">
+        <p class="mt-2 text-sm text-ink-2" data-test="scope-note">{{ t('status.scopeNote', { tools: otherTools }) }}</p>
         <div
           v-if="data.maintenance.active"
           class="mt-8 rounded-sm border border-warn/40 bg-warn-wash px-4 py-3 text-sm text-ink"

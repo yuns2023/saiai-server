@@ -194,8 +194,10 @@ export interface PublicSettings {
   analytics_ga_measurement_id?: string
   /** Cloudflare Web Analytics beacon token (32 hex); '' or absent = off. Checked again before use. */
   analytics_cf_beacon_token?: string
-  /** Antigravity user visibility gate (absent on older servers = off). Classic UI only; AOG never exposes Antigravity setup. */
+  /** Antigravity user visibility gate (absent on older servers = off). */
   antigravity_user_visible_enabled?: boolean
+  /** Grok user visibility gate (absent on older servers = off). */
+  grok_user_visible_enabled?: boolean
   version: string
 }
 
@@ -462,11 +464,11 @@ export interface PaginationConfig {
 
 // ==================== API Key & Group Types ====================
 
-/** Platforms that can still be created or written (accounts, groups, rules). */
-export type SupportedPlatform = 'anthropic' | 'openai'
+/** Platforms supported by this frontend (Antigravity and Grok are switch-gated in lib/platforms.ts). */
+export type SupportedPlatform = 'anthropic' | 'openai' | 'antigravity' | 'grok'
 /**
  * A platform as read back from the server. Historic rows may carry a retired platform:
- * readers must accept any string. This site itself only offers Anthropic (lib/platforms.ts).
+ * readers must accept any string. Visibility and filtering live in lib/platforms.ts.
  */
 export type PlatformValue = SupportedPlatform | (string & {})
 /** Write type for group platforms. */

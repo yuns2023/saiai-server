@@ -12,10 +12,11 @@ vi.mock('@/api', async (importOriginal) => {
 
 import ConnectPanel from '../ConnectPanel.vue'
 import { useAppStore } from '@/stores/app'
+import type { SupportedPlatform } from '@/lib/platforms'
 
 const KEY = 'sk-test'
 
-function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number; keyExpired?: boolean } = {}) {
+function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number; keyExpired?: boolean; platform?: SupportedPlatform | null } = {}) {
   setActivePinia(createPinia())
   if (opts.codes !== undefined) {
     useAppStore().$patch({
@@ -23,7 +24,7 @@ function mountPanel(opts: { supported?: boolean; codes?: boolean; keyId?: number
     })
   }
   return mount(ConnectPanel, {
-    props: { apiKey: KEY, apiKeyId: opts.keyId ?? 5, supported: opts.supported, keyExpired: opts.keyExpired },
+    props: { apiKey: KEY, apiKeyId: opts.keyId ?? 5, supported: opts.supported, keyExpired: opts.keyExpired, platform: opts.platform },
     global: { plugins: [i18n] }
   })
 }
@@ -90,6 +91,41 @@ describe('ConnectPanel', () => {
     expect(w.find('[data-testid=connect-no-oneline]').text()).toBe('本站的 API 地址配置有误，暂时无法生成一键命令。请联系站点管理员。')
     expect(w.find('[data-testid=connect-manual]').exists()).toBe(false)
     expect(w.text()).not.toContain('ANTHROPIC_')
+  })
+
+  it('renders platform-specific heading, flags, launch instructions and coexistence note', async () => {
+    const cases: Array<{ platform: SupportedPlatform; heading: string; unixFlag: string; psFlag: string; after: string }> = [
+      { platform: 'openai', heading: '用 AITP 一键接入 Codex', unixFlag: '--codex-only', psFlag: '-CodexOnly', after: 'codex 或 aitp codex' },
+      { platform: 'antigravity', heading: '用 AITP 一键接入 Antigravity', unixFlag: '--antigravity-only', psFlag: '-AntigravityOnly', after: 'agy 或 aitp agy' },
+      { platform: 'grok', heading: '用 AITP 一键接入 Grok', unixFlag: '--grok-only', psFlag: '-GrokOnly', after: 'legacy-stable / unified' }
+    ]
+    for (const c of cases) {
+      const w = mountPanel({ codes: false, platform: c.platform })
+      expect(w.get('h3').text()).toBe(c.heading)
+      expect(w.get('[data-testid=connect-install] pre').text()).toContain(c.unixFlag)
+      expect(w.get('[data-testid=connect-after-install]').text()).toContain(c.after)
+      expect(w.get('[data-testid=connect-coexist]').text()).toContain('aitp ui')
+      await pickShell(w, 'Windows')
+      expect(w.get('[data-testid=connect-install] pre').text()).toContain(c.psFlag)
+      w.unmount()
+    }
+  })
+
+  it('clears install-code slots and drops in-flight replies when platform changes', async () => {
+    const pending = deferred<InstallCodeResponse>()
+    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB')).mockReturnValueOnce(pending.promise)
+    const w = mountPanel({ codes: true, platform: 'anthropic' })
+    await w.get('[data-testid=connect-code-generate]').trigger('click')
+    await flushPromises()
+    expect(shortCommand(w).exists()).toBe(true)
+
+    await w.get('[data-testid=connect-code-generate]').trigger('click')
+    await w.setProps({ platform: 'openai' })
+    expect(shortCommand(w).exists()).toBe(false)
+    pending.resolve(reply('XYWZXYWZXYWZ'))
+    await flushPromises()
+    expect(shortCommand(w).exists()).toBe(false)
+    expect(w.get('[data-testid=connect-code-generate]').text()).toBe('生成安装命令')
   })
 })
 
@@ -348,6 +384,7 @@ describe('ConnectPanel install codes', () => {
       ['AITP_INSTALL_CODE_DISABLED', '本站已关闭一次性安装命令。刷新页面后可以复制完整命令。'],
       ['AITP_INSTALL_CODE_BASE_URL_INVALID', 'API 地址未配置或配置有误'],
       ['AITP_INSTALL_CODE_KEY_UNUSABLE', '已停用或过期'],
+      ['AITP_INSTALL_CODE_PLATFORM_UNSUPPORTED', '这个 Key 的套餐暂不支持生成安装命令。'],
       [undefined, '生成失败']
     ]
     for (const [reason, text] of cases) {

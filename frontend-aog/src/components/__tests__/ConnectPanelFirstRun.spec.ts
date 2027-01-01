@@ -55,10 +55,10 @@ describe('ConnectPanel strings around the command', () => {
     expect(times(text, '在终端运行一次')).toBe(1)
   })
 
-  it('opened later (not just created): 装好后运行 claude。 once', () => {
+  it('opened later (not just created): shows platform launch instruction once', () => {
     const w = mountPanel()
     expect(w.find('[data-testid=key-created-next]').exists()).toBe(false)
-    expect(w.get('[data-testid=connect-after-install]').text()).toBe('装好后运行 claude。')
+    expect(w.get('[data-testid=connect-after-install]').text()).toBe('装好后运行 claude，或直接打开 VS Code 的 Claude Code 插件。')
     expect(times(w.text(), '运行 claude')).toBe(1)
   })
 
@@ -69,7 +69,7 @@ describe('ConnectPanel strings around the command', () => {
     expect(times(created.text(), '运行 claude')).toBe(1)
     created.unmount()
     const later = mountPanel({ codes: false, locale: 'en' })
-    expect(later.get('[data-testid=connect-after-install]').text()).toBe('Then run claude.')
+    expect(later.get('[data-testid=connect-after-install]').text()).toBe('Then run claude, or open the Claude Code extension in VS Code.')
     expect(later.get('[data-testid=connect-hint]').text()).toContain('Installs AITP, saves this key and starts it in the background.')
   })
 
@@ -100,7 +100,7 @@ describe('ConnectPanel zero-balance hint', () => {
     api.me.mockResolvedValueOnce({ ...USER, balance: 0 })
     const w = mountPanel({ spendsWallet: true, locale: 'en' })
     await flushPromises()
-    expect(w.get(hint).text()).toBe('Your balance is $0.00. Top up before you run claude. Top up')
+    expect(w.get(hint).text()).toBe('Your balance is $0.00. Top up before using your key. Top up')
   })
 
   it('a balance above 0: nothing', async () => {

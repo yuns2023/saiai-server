@@ -88,10 +88,10 @@ describe('KeyForm model multiples', () => {
     expect(options(w)).toEqual({ Max: 'Fable models count ×2.5 (e.g. 10% → 25%)', Pro: '' })
   })
 
-  it('a key kept on another platform\'s plan (named neutrally) lists no multiples', () => {
+  it('a key kept on an unsupported platform\'s plan (named neutrally) lists no multiples', () => {
     i18n.global.locale.value = 'en'
-    const codex = { ...max, id: 40, name: 'Codex', platform: 'openai' } as unknown as Group
-    const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key({ group_id: 40, group: codex }) }, global: { plugins: [i18n] } })
+    const retired = { ...max, id: 40, name: 'Gemini', platform: 'gemini' } as unknown as Group
+    const w = mount(KeyForm, { props: { groups: [pro], rates: {}, initial: key({ group_id: 40, group: retired }) }, global: { plugins: [i18n] } })
     expect(Object.values(options(w))).toEqual(['', ''])
     expect(w.find('[data-testid=key-model-rate-help]').exists()).toBe(false)
   })

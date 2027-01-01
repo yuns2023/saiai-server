@@ -86,7 +86,7 @@ describe('KeysView first-time path', () => {
     await flushPromises()
     expect(api.create).toHaveBeenCalledWith({ name: 'My key', group_id: 12, market_max_rate: '0.1' })
     const next = w.get('[data-testid=key-created-next]')
-    expect(next.text()).toBe(i18n.global.t('keys.createdNextCode'))
+    expect(next.text()).toBe(i18n.global.t('keys.createdNextCode', { cmd: 'claude' }))
     expect(document.activeElement).toBe(next.element)
     // The real setup panel for this key is open and its install command was generated without a click (once).
     // With install codes on the panel shows no key-bearing command; the full key stays behind More → show full key.
@@ -103,7 +103,7 @@ describe('KeysView first-time path', () => {
     await w.get('form [data-testid=key-cap-input]').setValue('0.1')
     await w.get('form').trigger('submit')
     await flushPromises()
-    expect(w.get('[data-testid=key-created-next]').text()).toBe(i18n.global.t('keys.createdNext'))
+    expect(w.get('[data-testid=key-created-next]').text()).toBe(i18n.global.t('keys.createdNext', { cmd: 'claude' }))
     expect(w.find('[data-testid=connect-install]').exists()).toBe(true)
   })
 

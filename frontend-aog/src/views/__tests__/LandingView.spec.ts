@@ -27,32 +27,46 @@ describe('LandingView', () => {
 
   it('takes the headline from the visitor language, not from site_subtitle', () => {
     const w = mountLanding({ site_name: 'CCYou.dev', site_subtitle: '你的 Claude Code 专属入口', registration_enabled: true })
-    expect(w.find('h1').text()).toBe('官方价 3%–30%，用 Claude Code')
-    expect(w.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['3%–30%', 'Claude Code'])
+    expect(w.find('h1').text()).toBe('用官方客户端，接入 Claude Code 等多款工具')
+    expect(w.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['Claude Code'])
     i18n.global.locale.value = 'en'
     const en = mountLanding({ site_subtitle: '你的 Claude Code 专属入口', registration_enabled: true })
-    expect(en.find('h1').text()).toBe('Claude Code for 3–30% of the official price')
-    expect(en.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['Claude Code', '3–30%'])
+    expect(en.find('h1').text()).toBe('Official clients for Claude Code and more, on one balance')
+    expect(en.findAll('h1 span.whitespace-nowrap').map((x) => x.text())).toEqual(['Claude Code'])
     expect(en.find('main').text()).not.toMatch(/[\u4e00-\u9fff]/)
   })
 
   it('states the price range with a worked example and the Fable multiplier', () => {
     const w = mountLanding({ registration_enabled: true })
-    expect(w.find('[data-testid=landing-sub]').text()).toBe('官方 Claude Code 客户端，直连 Anthropic 官方 API。按官方价要 $100 的用量，在这里花 $3–$30。')
+    expect(w.find('[data-testid=landing-sub]').text()).toBe('当前支持 Claude Code · Codex，共享同一账户余额。Claude 共享市场按官方价 3%–30% 计费，官方价 $100 的用量在这里花 $3–$30。')
     expect(w.find('[data-testid=landing-sub] span.whitespace-nowrap').text()).toBe('$3–$30')
     expect(w.find('[data-testid=landing-price-note]').text()).toContain(`Fable 系列模型按 ${FABLE_RATE_MULTIPLIER} 倍计`)
     i18n.global.locale.value = 'en'
     const en = mountLanding({ registration_enabled: true })
     expect(en.find('[data-testid=landing-sub]').text()).toBe(
-      "The official Claude Code client, connected straight to Anthropic's API. Usage that costs $100 at Anthropic's official price costs $3–$30 here."
+      'Supports Claude Code · Codex on one account balance. The Claude sharing market is priced at 3–30% of the official price: usage worth $100 at the official price costs $3–$30 here.'
     )
     expect(en.find('[data-testid=landing-price-note]').text()).toBe(
-      "Owners set the price in that range; your key's max price is the highest owner price you accept. Fable models count ×2.5."
+      "In the Claude sharing market, owners set the price in that range and your key's max price is the highest owner price you accept; Fable models count ×2.5. Other tools bill at their plan rates."
     )
-    expect(en.find('[data-testid=landing-use]').text()).toContain('Prompts passed through as-is, nothing injected')
+    expect(en.find('[data-testid=landing-use]').text()).toContain('prompts passed through as-is, nothing injected')
     expect(en.find('[data-testid=landing-share]').text()).toContain('withdraw them to your wallet (USDT on Solana, from $10)')
     i18n.global.locale.value = 'zh'
     expect(mountLanding({ registration_enabled: true }).find('[data-testid=landing-share]').text()).toContain('或提现到你的钱包（Solana 上的 USDT，每笔 $10 起）')
+  })
+
+  it('dynamically lists Antigravity and Grok only when their visibility switches are enabled', () => {
+    const off = mountLanding({ registration_enabled: true })
+    expect(off.get('[data-testid=landing-tools]').text()).toBe('Claude Code · Codex')
+    expect(off.text()).not.toContain('Antigravity')
+    expect(off.text()).not.toContain('Grok')
+
+    const agyOnly = mountLanding({ registration_enabled: true, antigravity_user_visible_enabled: true })
+    expect(agyOnly.get('[data-testid=landing-tools]').text()).toBe('Claude Code · Codex · Antigravity')
+    expect(agyOnly.text()).not.toContain('Grok')
+
+    const both = mountLanding({ registration_enabled: true, antigravity_user_visible_enabled: true, grok_user_visible_enabled: true })
+    expect(both.get('[data-testid=landing-tools]').text()).toBe('Claude Code · Codex · Antigravity · Grok')
   })
 
   // The Fable multiplier applies on every buyer tier (siteFacts); the signed-out page has no per-plan data, so
@@ -75,7 +89,8 @@ describe('LandingView', () => {
       expect(w.find('[data-testid=landing-share]').text()).toContain('80%')
       expect(w.find('[data-testid=landing-share]').text()).toMatch(/USDT.*Solana|Solana.*USDT/)
       expect(w.find('[data-testid=landing-share]').text()).toContain('$10')
-      expect(w.text()).not.toMatch(/OpenAI|Gemini|Google|Codex/)
+      expect(w.find('[data-testid=landing-share]').text()).toMatch(/目前仅支持 Claude|Claude accounts only/)
+      expect(w.text()).not.toMatch(/Gemini/)
     }
   })
 

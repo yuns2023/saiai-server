@@ -20,7 +20,9 @@ vi.mock('vue-router', async (importOriginal) => {
 })
 
 import KeysView from '../KeysView.vue'
+import { useAppStore } from '@/stores/app'
 import { useHostedStore } from '@/stores/hosted'
+import type { PublicSettings } from '@/types'
 
 const normal = { id: 1, name: 'Claude', platform: 'anthropic', rate_multiplier: 1, hosted_usage_enabled: false } as Group
 const charged = { id: 2, name: 'Mine', platform: 'anthropic', rate_multiplier: 1.2, hosted_usage_enabled: true } as Group
@@ -132,5 +134,34 @@ describe('KeysView hosted-key notice and amounts', () => {
     const big = { ...key(3, normal), quota_used: 12.345, quota: 50 } as ApiKey
     const w = await mountKeys([], [k, zero, big])
     expect(w.findAll('[data-testid=key-used]').map((d) => d.text())).toEqual(['$0.002445', '$0.00', '$12.35 / $50.00'])
+  })
+})
+
+describe('KeysView multi-platform badges and ConnectPanel platform prop', () => {
+  it('shows platform badges for enabled platforms and passes platform to ConnectPanel', async () => {
+    const codex = { id: 4, name: 'Codex Std', platform: 'openai', rate_multiplier: 1 } as Group
+    const agy = { id: 5, name: 'AGY Std', platform: 'antigravity', rate_multiplier: 1 } as Group
+    const grok = { id: 6, name: 'Grok Std', platform: 'grok', rate_multiplier: 1 } as Group
+    api.list.mockResolvedValue({
+      items: [key(1, normal), key(2, codex), key(3, agy), key(4, grok)],
+      page: 1, pages: 1, total: 4
+    })
+    api.available.mockResolvedValue([normal, codex, agy, grok])
+    api.rates.mockResolvedValue({})
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { antigravity_user_visible_enabled: true, grok_user_visible_enabled: true } as PublicSettings
+    i18n.global.locale.value = 'zh'
+
+    const w = mount(KeysView, {
+      global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } }
+    })
+    await flushPromises()
+    expect(w.findAll('[data-testid=key-platform-badge]').map((b) => b.text())).toEqual(['Claude', 'Codex', 'AGY', 'Grok'])
+
+    await w.get('[data-testid=key-connect-2]').trigger('click')
+    expect(w.findComponent({ name: 'ConnectPanel' }).props('platform')).toBe('openai')
+    await w.get('[data-testid=key-connect-4]').trigger('click')
+    expect(w.findComponent({ name: 'ConnectPanel' }).props('platform')).toBe('grok')
   })
 })
