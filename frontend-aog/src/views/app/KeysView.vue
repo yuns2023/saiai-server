@@ -69,13 +69,12 @@ const userDiscount = computed(() => {
   return typeof d === 'number' && Number.isFinite(d) && d >= 0 && d < 1
 })
 /**
- * A key bound to a group whose platform is disabled or unsupported (for example
- * Antigravity/Grok while its switch is off, or a retired platform) is listed
- * neutrally without setup steps. An unknown platform keeps the setup steps.
+ * Fail closed: a key is supported for setup only when its bound group resolves
+ * to a currently allowed platform. Unbound keys, keys whose group cannot be
+ * resolved, and keys on disabled/retired platforms never fall back to Claude.
  */
 function keySupported(k: ApiKey): boolean {
-  const platform = keyGroup(k)?.platform
-  return platform === undefined || isAllowedPlatform(platform, app.platformVisibility)
+  return isAllowedPlatform(keyGroup(k)?.platform, app.platformVisibility)
 }
 
 function keyPlatform(k: ApiKey): SupportedPlatform | null {
@@ -289,12 +288,17 @@ watch(creating, (v) => {
   if (!v) createFormShown.value = false
 })
 
-/** Plan list reads in flight: only the latest one may store its answer (an older one finishing later is dropped). */
+/** Plan list reads in flight: monotonic high-water mark so an earlier success still populates
+ *  if a later visibility refresh fails, while an out-of-order older answer never overwrites a newer one. */
 let groupsSeq = 0
+let appliedGroupsSeq = 0
 async function loadGroups(): Promise<void> {
   const seq = ++groupsSeq
   const gs = await groupsApi.available(app.platformVisibility)
-  if (seq === groupsSeq) rawGroups.value = gs
+  if (seq > appliedGroupsSeq) {
+    appliedGroupsSeq = seq
+    rawGroups.value = gs
+  }
 }
 
 // If public settings arrive after /groups/available and turn a gated platform on, re-read the available groups.
@@ -739,7 +743,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
                 <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
               </div>
               <div class="mt-0.5 text-xs text-ink-3">
-                <span data-testid="key-group-name">{{ keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
+                <span data-testid="key-group-name">{{ k.group_id == null ? '—' : keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
                 <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
                 <template v-if="keySupported(k) && keyOnAsk(k)">
                   · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>

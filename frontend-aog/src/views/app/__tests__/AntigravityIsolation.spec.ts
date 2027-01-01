@@ -209,4 +209,99 @@ describe('AOG switch-gated platform visibility regression', () => {
     await flushPromises()
     expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(true)
   })
+
+  it('fails closed (connect-unsupported) when a bound key has an unresolved group or missing platform', async () => {
+    const unresolvedBoundKey = {
+      id: 103, name: 'Unresolved Key', key: 'TEST_ONLY_UNRESOLVED_KEY', group_id: 777, group: undefined,
+      status: 'active', quota: 0, quota_used: 0
+    } as unknown as ApiKey
+    const missingPlatformKey = {
+      id: 104, name: 'No Platform Key', key: 'TEST_ONLY_NOPLAT_KEY', group_id: 778,
+      group: { id: 778, name: 'Mystery', status: 'active', rate_multiplier: 1 },
+      status: 'active', quota: 0, quota_used: 0
+    } as unknown as ApiKey
+
+    mockBackend([unresolvedBoundKey, missingPlatformKey])
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { site_name: 'AOG', api_base_url: 'https://gw.example.com' } as PublicSettings
+    i18n.global.locale.value = 'zh'
+
+    const w = mount(KeysView, {
+      global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true } }
+    })
+    await flushPromises()
+
+    for (const id of [103, 104]) {
+      await w.get(`[data-testid="key-connect-${id}"]`).trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid="connect-unsupported"]').exists()).toBe(true)
+      expect(w.find('pre').exists()).toBe(false)
+      expect(w.text()).not.toContain('setup.sh')
+      expect(w.text()).not.toContain('setup.ps1')
+    }
+    expect(w.findAll('[data-testid="key-platform-badge"]')).toHaveLength(0)
+  })
+
+  it('preserves an in-flight initial group list when a visibility-triggered refresh fails', async () => {
+    let resolveInitial!: (v: { data: Group[] }) => void
+    let rejectRefresh!: (e: unknown) => void
+    let groupCall = 0
+
+    http.get.mockReset().mockImplementation((url: string) => {
+      if (url === '/keys') {
+        return Promise.resolve({ data: { items: [], page: 1, pages: 1, total: 0 } })
+      }
+      if (url === '/groups/rates') {
+        return Promise.resolve({ data: {} })
+      }
+      if (url === '/groups/available') {
+        groupCall++
+        if (groupCall === 1) {
+          return new Promise((res) => {
+            resolveInitial = res
+          })
+        }
+        return new Promise((_res, rej) => {
+          rejectRefresh = rej
+        })
+      }
+      return Promise.resolve({ data: null })
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const appStore = useAppStore()
+    appStore.settings = null
+    i18n.global.locale.value = 'zh'
+
+    const w = mount(KeysView, {
+      global: { plugins: [pinia, i18n], stubs: { RouterLink: true, Pager: true } }
+    })
+    await flushPromises()
+    expect(groupCall).toBe(1)
+
+    // Public settings arrive while initial /groups/available is still in flight, triggering a second read.
+    appStore.settings = {
+      site_name: 'AOG',
+      api_base_url: 'https://gw.example.com',
+      antigravity_user_visible_enabled: true
+    } as PublicSettings
+    await flushPromises()
+    expect(groupCall).toBe(2)
+
+    // Second read fails; initial read succeeds and must still populate available plans.
+    rejectRefresh({ status: 503, message: 'unavailable' })
+    resolveInitial({ data: [claudeGroup, codexGroup] })
+    await flushPromises()
+
+    const newBtn = w.findAll('button').find((b) => b.text().includes(i18n.global.t('keys.new')))!
+    expect(newBtn.attributes('disabled')).toBeUndefined()
+    await newBtn.trigger('click')
+    await flushPromises()
+    const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
+    expect(planOptions.some((label) => label.includes('Claude Std'))).toBe(true)
+    expect(planOptions.some((label) => label.includes('Codex Std'))).toBe(true)
+  })
 })
