@@ -95,10 +95,11 @@ type OwnedHostedAccount struct {
 	ApplicationName *string `json:"application_name"`
 	UpstreamEmail   *string `json:"upstream_email"`
 	MarketStatus    *string `json:"market_status"`
-	// ClaudePlanKind / MarketPlan (current accounts only): the owner-declared
-	// real plan (label, null = not labelled) and the plan the listing sells
-	// under (null = no listing of the owner).
+	// ClaudePlanKind / HostedPlanKind / MarketPlan (current accounts only):
+	// the owner-declared real plan (label, null = not labelled) and the plan
+	// the listing sells under (null = no listing of the owner).
 	ClaudePlanKind *string    `json:"claude_plan_kind"`
+	HostedPlanKind *string    `json:"hosted_plan_kind"`
 	MarketPlan     *string    `json:"market_plan"`
 	Platform       *string    `json:"platform"`
 	Type           *string    `json:"type"`
@@ -173,6 +174,7 @@ type HostedOwnerCurrentAccount struct {
 	UpstreamEmail   *string
 	MarketStatus    *string
 	ClaudePlanKind  *string
+	HostedPlanKind  *string
 	MarketPlan      *string
 }
 
@@ -304,6 +306,10 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 			if windows == nil {
 				windows = []HostedQuotaWindow{}
 			}
+			hostedPlanKind := label.HostedPlanKind
+			if hostedPlanKind == nil {
+				hostedPlanKind = label.ClaudePlanKind
+			}
 			current[account.ID] = true
 			items = append(items, OwnedHostedAccount{
 				AccountID:         account.ID,
@@ -313,6 +319,7 @@ func (s *HostedOwnerService) ListOwnedAccounts(ctx context.Context, userID int64
 				UpstreamEmail:     label.UpstreamEmail,
 				MarketStatus:      label.MarketStatus,
 				ClaudePlanKind:    label.ClaudePlanKind,
+				HostedPlanKind:    hostedPlanKind,
 				MarketPlan:        label.MarketPlan,
 				Platform:          &platform,
 				Type:              &accountType,

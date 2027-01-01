@@ -37,7 +37,8 @@ func NewHostedApplicationRepository(client *dbent.Client, sqlDB *sql.DB, schedul
 
 const hostedApplicationColumns = `
 	a.id, a.user_id, COALESCE(u.email, ''), a.status, a.display_name, a.platform,
-	a.upstream_account_uuid::text, COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''),
+	COALESCE(a.upstream_account_uuid::text, ''), COALESCE(a.upstream_account_identity, ''),
+	COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''),
 	COALESCE(a.proxy_protocol, ''), COALESCE(a.proxy_host, ''), COALESCE(a.proxy_port, 0),
 	COALESCE(a.proxy_username, '') <> '',
 	a.account_id, a.group_id, a.reviewed_by, a.reviewed_at, COALESCE(a.reject_reason, ''),
@@ -56,7 +57,8 @@ func scanHostedApplication(row rowScanner) (*service.HostedApplication, error) {
 	)
 	if err := row.Scan(
 		&app.ID, &app.UserID, &app.UserEmail, &app.Status, &app.DisplayName, &app.Platform,
-		&app.UpstreamAccountUUID, &app.UpstreamOrgUUID, &app.UpstreamEmail,
+		&app.UpstreamAccountUUID, &app.UpstreamAccountIdentity,
+		&app.UpstreamOrgUUID, &app.UpstreamEmail,
 		&app.ProxyProtocol, &app.ProxyHost, &app.ProxyPort, &app.HasProxyAuth,
 		&accountID, &groupID, &reviewedBy, &reviewedAt, &app.RejectReason,
 		&app.PlanKind, &app.AutoApproved,
@@ -128,15 +130,16 @@ func (r *hostedApplicationRepository) CountPending(ctx context.Context, userID i
 	return n, err
 }
 
-// OwnerGroupFeeRate: the live group mapped to the owner (a soft-deleted one
-// is replaced by a new group on the next approval, see ensureHostedOwnerGroup).
+// OwnerGroupFeeRate: the live Anthropic group mapped to the owner (a
+// soft-deleted one is replaced by a new group on the next approval, see
+// ensureHostedOwnerGroup).
 func (r *hostedApplicationRepository) OwnerGroupFeeRate(ctx context.Context, userID int64) (float64, bool, error) {
 	var rate float64
 	err := scanSingleRow(ctx, r.db, `
 		SELECT g.rate_multiplier::float8 FROM hosted_owner_groups hog
 		JOIN groups g ON g.id = hog.group_id
-		WHERE hog.user_id = $1 AND g.deleted_at IS NULL`,
-		[]any{userID}, &rate)
+		WHERE hog.user_id = $1 AND hog.platform = $2 AND g.deleted_at IS NULL`,
+		[]any{userID, service.PlatformAnthropic}, &rate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -146,13 +149,70 @@ func (r *hostedApplicationRepository) OwnerGroupFeeRate(ctx context.Context, use
 	return rate, true, nil
 }
 
+// OwnerGroupFeeRatesByPlatform returns the hosting service fee per platform
+// for all live mapped owner groups of userID.
+func (r *hostedApplicationRepository) OwnerGroupFeeRatesByPlatform(ctx context.Context, userID int64) (map[string]float64, error) {
+	out := make(map[string]float64)
+	if userID <= 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT hog.platform, g.rate_multiplier::float8 FROM hosted_owner_groups hog
+		JOIN groups g ON g.id = hog.group_id
+		WHERE hog.user_id = $1 AND g.deleted_at IS NULL`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var platform string
+		var rate float64
+		if err := rows.Scan(&platform, &rate); err != nil {
+			return nil, err
+		}
+		out[platform] = rate
+	}
+	return out, rows.Err()
+}
+
 func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *service.HostedApplicationCreate) (*service.HostedApplication, error) {
-	if in == nil || in.UserID <= 0 || len(in.Credentials) == 0 || (in.PlanKind != "" && !service.ValidHostedPlanKind(in.PlanKind)) {
+	if in == nil || in.UserID <= 0 || len(in.Credentials) == 0 {
 		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	platform := strings.TrimSpace(in.Platform)
+	if platform == "" {
+		platform = service.PlatformAnthropic
+	}
+	switch platform {
+	case service.PlatformAnthropic, service.PlatformOpenAI, service.PlatformAntigravity, service.PlatformGrok:
+	default:
+		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	if in.PlanKind != "" && !service.ValidHostedPlanKindForPlatform(platform, in.PlanKind) {
+		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	identity := strings.TrimSpace(in.UpstreamAccountIdentity)
+	if identity == "" {
+		identity = strings.TrimSpace(in.UpstreamAccountUUID)
+	}
+	if identity == "" {
+		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	var upstreamUUID sql.NullString
+	if u := strings.TrimSpace(in.UpstreamAccountUUID); u != "" {
+		upstreamUUID = sql.NullString{String: u, Valid: true}
 	}
 	credentials, err := json.Marshal(in.Credentials)
 	if err != nil {
 		return nil, err
+	}
+	var credentialsExtra sql.NullString
+	if len(in.CredentialsExtra) > 0 {
+		rawExtra, err := json.Marshal(in.CredentialsExtra)
+		if err != nil {
+			return nil, err
+		}
+		credentialsExtra = sql.NullString{String: string(rawExtra), Valid: true}
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -176,14 +236,26 @@ func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *ser
 	if status != service.StatusActive {
 		return nil, service.ErrSelfOnboardInvalidState
 	}
-	var enabled string
-	// Share lock, like the approval: a concurrent "switch off" save waits
-	// for this insert instead of racing it.
-	if err := scanSingleRow(ctx, tx, "SELECT value FROM settings WHERE key = $1 FOR SHARE",
-		[]any{service.SettingKeyHostedSelfOnboardEnabled}, &enabled); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// Share lock switches in canonical key order (deadlock-free with settings saves).
+	switchKeys := []string{service.SettingKeyHostedSelfOnboardEnabled}
+	if platform == service.PlatformAntigravity {
+		switchKeys = append(switchKeys, service.SettingKeyAntigravityPlatformEnabled, service.SettingKeyAntigravityUserVisibleEnabled)
+	} else if platform == service.PlatformGrok {
+		switchKeys = append(switchKeys, service.SettingKeyGrokPlatformEnabled, service.SettingKeyGrokUserVisibleEnabled)
+	}
+	switches, err := lockSettingValuesTx(ctx, tx, switchKeys)
+	if err != nil {
 		return nil, err
 	}
-	if enabled != "true" {
+	if switches[service.SettingKeyHostedSelfOnboardEnabled] != "true" {
+		return nil, service.ErrSelfOnboardDisabled
+	}
+	if platform == service.PlatformAntigravity &&
+		(switches[service.SettingKeyAntigravityPlatformEnabled] != "true" || switches[service.SettingKeyAntigravityUserVisibleEnabled] != "true") {
+		return nil, service.ErrSelfOnboardDisabled
+	}
+	if platform == service.PlatformGrok &&
+		(switches[service.SettingKeyGrokPlatformEnabled] != "true" || switches[service.SettingKeyGrokUserVisibleEnabled] != "true") {
 		return nil, service.ErrSelfOnboardDisabled
 	}
 	var pending int
@@ -197,9 +269,18 @@ func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *ser
 	}
 	var hosted bool
 	if err := scanSingleRow(ctx, tx, `
-		SELECT EXISTS (SELECT 1 FROM accounts WHERE platform = $1 AND upstream_account_uuid = $2::uuid AND deleted_at IS NULL)
-		    OR EXISTS (SELECT 1 FROM hosted_account_applications WHERE platform = $1 AND upstream_account_uuid = $2::uuid AND status = 'pending')`,
-		[]any{in.Platform, in.UpstreamAccountUUID}, &hosted); err != nil {
+		SELECT EXISTS (
+			SELECT 1 FROM accounts
+			WHERE platform = $1 AND deleted_at IS NULL
+			  AND (upstream_account_identity = $2
+			       OR ($3::uuid IS NOT NULL AND upstream_account_uuid = $3::uuid))
+		) OR EXISTS (
+			SELECT 1 FROM hosted_account_applications
+			WHERE platform = $1 AND status = 'pending'
+			  AND (upstream_account_identity = $2
+			       OR ($3::uuid IS NOT NULL AND upstream_account_uuid = $3::uuid))
+		)`,
+		[]any{platform, identity, upstreamUUID}, &hosted); err != nil {
 		return nil, err
 	}
 	if hosted {
@@ -220,14 +301,17 @@ func (r *hostedApplicationRepository) CreatePending(ctx context.Context, in *ser
 	var id int64
 	if err := scanSingleRow(ctx, tx, `
 		INSERT INTO hosted_account_applications (
-			user_id, status, display_name, platform, upstream_account_uuid, upstream_org_uuid, upstream_email,
-			credentials, proxy_protocol, proxy_host, proxy_port, proxy_username, proxy_password, plan_kind)
-		VALUES ($1, 'pending', $2, $3, $4::uuid, NULLIF($5, ''), NULLIF($6, ''), $7::jsonb, $8, $9, $10, $11, $12, NULLIF($13, ''))
+			user_id, status, display_name, platform, upstream_account_uuid, upstream_account_identity,
+			upstream_org_uuid, upstream_email,
+			credentials, credentials_extra,
+			proxy_protocol, proxy_host, proxy_port, proxy_username, proxy_password, plan_kind)
+		VALUES ($1, 'pending', $2, $3, $4::uuid, $5, NULLIF($6, ''), NULLIF($7, ''), $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, NULLIF($15, ''))
 		RETURNING id`,
-		[]any{in.UserID, in.DisplayName, in.Platform, in.UpstreamAccountUUID, in.UpstreamOrgUUID, in.UpstreamEmail,
-			string(credentials), proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword, in.PlanKind},
+		[]any{in.UserID, in.DisplayName, platform, upstreamUUID, identity, in.UpstreamOrgUUID, in.UpstreamEmail,
+			string(credentials), credentialsExtra, proxyProtocol, proxyHost, proxyPort, proxyUsername, proxyPassword, in.PlanKind},
 		&id); err != nil {
-		if isUniqueViolation(err, "hosted_account_applications_pending_upstream_key") {
+		if isUniqueViolation(err, "hosted_account_applications_pending_upstream_key") ||
+			isUniqueViolation(err, "hosted_account_applications_pending_identity_key") {
 			return nil, service.ErrSelfOnboardAlreadyHosted
 		}
 		return nil, err
@@ -292,7 +376,7 @@ func (r *hostedApplicationRepository) terminalUpdate(ctx context.Context, id int
 	all := append(base, args...)
 	res, err := r.db.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE hosted_account_applications
-		SET %s, credentials = NULL, proxy_password = NULL, updated_at = NOW()
+		SET %s, credentials = NULL, credentials_extra = NULL, proxy_password = NULL, updated_at = NOW()
 		WHERE id = $1%s AND status = 'pending'`, set, ownerFilter), all...)
 	if err != nil {
 		return nil, err
@@ -340,7 +424,7 @@ func (r *hostedApplicationRepository) ExpirePending(ctx context.Context, created
 	// either commits (approved) or rolls back (expired on the next pass).
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE hosted_account_applications
-		SET status = 'expired', credentials = NULL, proxy_password = NULL, updated_at = NOW()
+		SET status = 'expired', credentials = NULL, credentials_extra = NULL, proxy_password = NULL, updated_at = NOW()
 		WHERE status = 'pending' AND id IN (
 			SELECT id FROM hosted_account_applications
 			WHERE status = 'pending' AND created_at < $1
@@ -437,7 +521,7 @@ func (r *hostedApplicationRepository) SetAccountPlanKind(ctx context.Context, ac
 	}
 	var stored sql.NullString
 	err := scanSingleRow(ctx, r.db, `
-		UPDATE accounts SET claude_plan_kind = $3, updated_at = NOW()
+		UPDATE accounts SET claude_plan_kind = $3, hosted_plan_kind = $3, updated_at = NOW()
 		WHERE id = $1 AND platform = $4 AND deleted_at IS NULL
 		  AND claude_plan_kind IS NOT DISTINCT FROM $2
 		RETURNING claude_plan_kind`,
@@ -517,6 +601,17 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	if auto {
 		keys = append(keys, service.SettingKeyHostedSelfOnboardAutoApproveEnabled)
 	}
+	if app.Platform == service.PlatformAntigravity {
+		keys = append(keys, service.SettingKeyAntigravityPlatformEnabled)
+		if auto {
+			keys = append(keys, service.SettingKeyAntigravityUserVisibleEnabled)
+		}
+	} else if app.Platform == service.PlatformGrok {
+		keys = append(keys, service.SettingKeyGrokPlatformEnabled)
+		if auto {
+			keys = append(keys, service.SettingKeyGrokUserVisibleEnabled)
+		}
+	}
 	switches, err := lockSettingValuesTx(ctx, txc, keys)
 	if err != nil {
 		return nil, err
@@ -524,11 +619,23 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	if switches[service.SettingKeyHostedSelfOnboardEnabled] != "true" {
 		return nil, service.ErrSelfOnboardDisabled
 	}
+	if app.Platform == service.PlatformAntigravity && switches[service.SettingKeyAntigravityPlatformEnabled] != "true" {
+		return nil, service.ErrSelfOnboardDisabled
+	}
+	if app.Platform == service.PlatformGrok && switches[service.SettingKeyGrokPlatformEnabled] != "true" {
+		return nil, service.ErrSelfOnboardDisabled
+	}
 	if auto {
 		// The automatic approval's own switch and the user's own proxy on the
 		// locked row: otherwise the application stays pending.
 		if switches[service.SettingKeyHostedSelfOnboardAutoApproveEnabled] != "true" {
 			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "switch_off"})
+		}
+		if app.Platform == service.PlatformAntigravity && switches[service.SettingKeyAntigravityUserVisibleEnabled] != "true" {
+			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "platform_hidden"})
+		}
+		if app.Platform == service.PlatformGrok && switches[service.SettingKeyGrokUserVisibleEnabled] != "true" {
+			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "platform_hidden"})
 		}
 		if !app.HasProxy() {
 			return nil, service.ErrSelfOnboardAutoApproveOff.WithMetadata(map[string]string{"detail": "no_proxy"})
@@ -548,10 +655,25 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		return nil, service.ErrSelfOnboardInvalidState.WithMetadata(map[string]string{"detail": "applicant_unavailable"})
 	}
 
+	identity := strings.TrimSpace(app.UpstreamAccountIdentity)
+	if identity == "" {
+		identity = strings.TrimSpace(app.UpstreamAccountUUID)
+	}
+	var upstreamUUID sql.NullString
+	if u := strings.TrimSpace(app.UpstreamAccountUUID); u != "" {
+		upstreamUUID = sql.NullString{String: u, Valid: true}
+	}
 	var hosted bool
-	if err := scanSingleRow(ctx, txc,
-		"SELECT EXISTS (SELECT 1 FROM accounts WHERE platform = $1 AND upstream_account_uuid = $2::uuid AND deleted_at IS NULL)",
-		[]any{app.Platform, app.UpstreamAccountUUID}, &hosted); err != nil {
+	if err := scanSingleRow(ctx, txc, `
+		SELECT EXISTS (
+			SELECT 1 FROM accounts
+			WHERE platform = $1 AND deleted_at IS NULL
+			  AND (
+				(NULLIF($2, '') IS NOT NULL AND upstream_account_identity = $2)
+				OR ($3::uuid IS NOT NULL AND upstream_account_uuid = $3::uuid)
+			  )
+		)`,
+		[]any{app.Platform, identity, upstreamUUID}, &hosted); err != nil {
 		return nil, err
 	}
 	if hosted {
@@ -566,7 +688,7 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		return nil, service.ErrSelfOnboardInvalidState
 	}
 
-	groupID, err := ensureHostedOwnerGroup(ctx, txc, app.UserID, spec)
+	groupID, err := ensureHostedOwnerGroup(ctx, txc, app.UserID, app.Platform, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -609,15 +731,31 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		proxyID = p.ExistingProxyID
 	}
 
-	var planKind *string
-	if service.ValidHostedPlanKind(app.PlanKind) {
-		kind := app.PlanKind
-		planKind = &kind
+	accountPlatform := spec.Platform
+	if accountPlatform == "" {
+		accountPlatform = app.Platform
 	}
-	account, err := txc.Account.Create().
+	accountType := spec.AccountType
+	if accountType == "" {
+		if accountPlatform == service.PlatformAnthropic {
+			accountType = service.AccountTypeSetupToken
+		} else {
+			accountType = service.AccountTypeOAuth
+		}
+	}
+	var claudePlanKind *string
+	if accountPlatform == service.PlatformAnthropic && service.ValidHostedPlanKind(app.PlanKind) {
+		kind := app.PlanKind
+		claudePlanKind = &kind
+	}
+	var hostedPlanKind sql.NullString
+	if service.ValidHostedPlanKindForPlatform(accountPlatform, app.PlanKind) {
+		hostedPlanKind = sql.NullString{String: app.PlanKind, Valid: true}
+	}
+	accountCreate := txc.Account.Create().
 		SetName(spec.Name).
-		SetPlatform(service.PlatformAnthropic).
-		SetType(service.AccountTypeSetupToken).
+		SetPlatform(accountPlatform).
+		SetType(accountType).
 		SetCredentials(normalizeJSONMap(spec.Credentials)).
 		SetExtra(normalizeJSONMap(spec.Extra)).
 		SetProxyID(proxyID).
@@ -626,10 +764,12 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		SetStatus(service.StatusActive).
 		SetSchedulable(true).
 		SetAutoPauseOnExpired(true).
-		SetUpstreamAccountUUID(app.UpstreamAccountUUID).
 		SetSelfOnboarded(true).
-		SetNillableClaudePlanKind(planKind).
-		Save(ctx)
+		SetNillableClaudePlanKind(claudePlanKind)
+	if upstreamUUID.Valid {
+		accountCreate.SetUpstreamAccountUUID(upstreamUUID.String)
+	}
+	account, err := accountCreate.Save(ctx)
 	if err != nil {
 		if isUpstreamIdentityConflict(err) {
 			return nil, service.ErrSelfOnboardAlreadyHosted
@@ -637,6 +777,16 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		return nil, err
 	}
 	accountID := account.ID
+	if identity != "" || hostedPlanKind.Valid {
+		if _, err := txc.ExecContext(ctx,
+			"UPDATE accounts SET upstream_account_identity = NULLIF($2, ''), hosted_plan_kind = $3 WHERE id = $1",
+			accountID, identity, hostedPlanKind); err != nil {
+			if isUpstreamIdentityConflict(err) {
+				return nil, service.ErrSelfOnboardAlreadyHosted
+			}
+			return nil, err
+		}
+	}
 
 	if _, err := txc.ExecContext(ctx,
 		"INSERT INTO account_groups (account_id, group_id, priority, created_at) VALUES ($1, $2, 1, NOW())",
@@ -657,7 +807,7 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		// exists (locked like the admin path); none → approved without a
 		// listing (an administrator can grant sharing later).
 		if plan := service.MarketPlanForKind(app.PlanKind); plan != "" {
-			if err := createAutoApprovedMarketListingTx(ctx, txc, txc, accountID, ownerID, plan); err != nil {
+			if err := createAutoApprovedMarketListingForPlatformTx(ctx, txc, txc, accountID, ownerID, accountPlatform, plan); err != nil {
 				return nil, err
 			}
 		}
@@ -665,7 +815,7 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 		// Same transaction, after the account and its owner history: the
 		// listing starts as 自用 (unlisted) with the plan; an unknown plan
 		// aborts the whole approval.
-		if err := CreateApprovedMarketListingTx(ctx, txc, txc, accountID, ownerID, p.AdminUserID, p.MarketPlan); err != nil {
+		if err := CreateApprovedMarketListingForPlatformTx(ctx, txc, txc, accountID, ownerID, p.AdminUserID, accountPlatform, p.MarketPlan); err != nil {
 			return nil, err
 		}
 	}
@@ -684,7 +834,7 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 	res, err := txc.ExecContext(ctx, `
 		UPDATE hosted_account_applications
 		SET status = 'approved', account_id = $2, group_id = $3, reviewed_by = $4, reviewed_at = NOW(),
-		    auto_approved = $5, credentials = NULL, proxy_password = NULL, updated_at = NOW()
+		    auto_approved = $5, credentials = NULL, credentials_extra = NULL, proxy_password = NULL, updated_at = NOW()
 		WHERE id = $1 AND status = 'pending'`, app.ID, accountID, groupID, admin, auto)
 	if err != nil {
 		return nil, err
@@ -718,8 +868,9 @@ func (r *hostedApplicationRepository) Approve(ctx context.Context, p service.Hos
 func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*service.HostedApplicationSecrets, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT a.status, a.user_id, COALESCE((SELECT u.email FROM users u WHERE u.id = a.user_id), ''),
-		       a.display_name, a.platform, a.upstream_account_uuid::text,
-		       COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''), a.credentials,
+		       a.display_name, a.platform, COALESCE(a.upstream_account_uuid::text, ''),
+		       COALESCE(a.upstream_account_identity, ''),
+		       COALESCE(a.upstream_org_uuid, ''), COALESCE(a.upstream_email, ''), a.credentials, a.credentials_extra,
 		       COALESCE(a.proxy_protocol, ''), COALESCE(a.proxy_host, ''), COALESCE(a.proxy_port, 0),
 		       COALESCE(a.proxy_username, ''), COALESCE(a.proxy_password, ''),
 		       a.account_id, a.group_id, COALESCE(a.plan_kind, ''), a.created_at, a.updated_at
@@ -739,11 +890,12 @@ func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*servic
 	app := &service.HostedApplicationSecrets{}
 	app.ID = id
 	var (
-		credentials        []byte
-		accountID, groupID sql.NullInt64
+		credentials, credentialsExtra []byte
+		accountID, groupID            sql.NullInt64
 	)
 	if err := rows.Scan(&app.Status, &app.UserID, &app.UserEmail, &app.DisplayName, &app.Platform, &app.UpstreamAccountUUID,
-		&app.UpstreamOrgUUID, &app.UpstreamEmail, &credentials,
+		&app.UpstreamAccountIdentity,
+		&app.UpstreamOrgUUID, &app.UpstreamEmail, &credentials, &credentialsExtra,
 		&app.ProxyProtocol, &app.ProxyHost, &app.ProxyPort, &app.ProxyUsername, &app.ProxyPassword,
 		&accountID, &groupID, &app.PlanKind, &app.CreatedAt, &app.UpdatedAt); err != nil {
 		return nil, err
@@ -765,20 +917,29 @@ func lockHostedApplication(ctx context.Context, q sqlQueryer, id int64) (*servic
 			return nil, err
 		}
 	}
+	if len(credentialsExtra) > 0 {
+		if err := json.Unmarshal(credentialsExtra, &app.CredentialsExtra); err != nil {
+			return nil, err
+		}
+	}
 	return app, nil
 }
 
-// ensureHostedOwnerGroup returns the owner's exclusive hosted group, creating
-// it on first approval. The applicant's user row is already locked, so two
-// approvals for one owner cannot both create a group. A mapped group is
-// reused only while it is still a live, active Anthropic hosted group that
-// no other user is allowed to use and that holds no other owner's account;
-// a soft-deleted mapped group is replaced.
-func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64, spec *service.HostedApprovedAccountSpec) (int64, error) {
+// ensureHostedOwnerGroup returns the owner's exclusive hosted group for
+// targetPlatform, creating it on first approval. The applicant's user row is
+// already locked, so two approvals for one owner cannot both create a group.
+// A mapped group is reused only while it is still a live, active hosted group
+// of targetPlatform that no other user is allowed to use and that holds no
+// other owner's (or other platform's) account; a soft-deleted mapped group is
+// replaced.
+func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64, targetPlatform string, spec *service.HostedApprovedAccountSpec) (int64, error) {
+	if targetPlatform == "" {
+		targetPlatform = service.PlatformAnthropic
+	}
 	var mapped sql.NullInt64
 	if err := scanSingleRow(ctx, txc,
-		"SELECT group_id FROM hosted_owner_groups WHERE user_id = $1 FOR UPDATE",
-		[]any{userID}, &mapped); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		"SELECT group_id FROM hosted_owner_groups WHERE user_id = $1 AND platform = $2 FOR UPDATE",
+		[]any{userID, targetPlatform}, &mapped); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
 	if mapped.Valid {
@@ -798,7 +959,7 @@ func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64
 			return 0, err
 		}
 		if err == nil && !deleted {
-			if platform != service.PlatformAnthropic || status != service.StatusActive ||
+			if platform != targetPlatform || status != service.StatusActive ||
 				subscriptionType != service.SubscriptionTypeStandard || !hostedUsage || !exclusive {
 				return 0, service.ErrSelfOnboardInvalidState.WithMetadata(map[string]string{"detail": "owner_group_changed"})
 			}
@@ -806,10 +967,11 @@ func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64
 			if err := scanSingleRow(ctx, txc, `
 				SELECT EXISTS (
 					SELECT 1 FROM account_groups ag JOIN accounts a ON a.id = ag.account_id
-					WHERE ag.group_id = $1 AND a.deleted_at IS NULL AND a.owner_user_id IS DISTINCT FROM $2
+					WHERE ag.group_id = $1 AND a.deleted_at IS NULL
+					  AND (a.owner_user_id IS DISTINCT FROM $2 OR a.platform IS DISTINCT FROM $3)
 				) OR EXISTS (
 					SELECT 1 FROM user_allowed_groups WHERE group_id = $1 AND user_id <> $2
-				)`, []any{mapped.Int64, userID}, &foreign); err != nil {
+				)`, []any{mapped.Int64, userID, targetPlatform}, &foreign); err != nil {
 				return 0, err
 			}
 			if foreign {
@@ -846,7 +1008,7 @@ func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64
 	group := &service.Group{
 		Name:               name,
 		Description:        spec.GroupDescription,
-		Platform:           service.PlatformAnthropic,
+		Platform:           targetPlatform,
 		RateMultiplier:     spec.FeeRate,
 		IsExclusive:        true,
 		ShowAccountQuota:   true,
@@ -859,9 +1021,9 @@ func ensureHostedOwnerGroup(ctx context.Context, txc *dbent.Client, userID int64
 		return 0, err
 	}
 	if _, err := txc.ExecContext(ctx, `
-		INSERT INTO hosted_owner_groups (user_id, group_id) VALUES ($1, $2)
-		ON CONFLICT (user_id) DO UPDATE SET group_id = EXCLUDED.group_id, updated_at = NOW()`,
-		userID, group.ID); err != nil {
+		INSERT INTO hosted_owner_groups (user_id, platform, group_id) VALUES ($1, $2, $3)
+		ON CONFLICT (user_id, platform) DO UPDATE SET group_id = EXCLUDED.group_id, updated_at = NOW()`,
+		userID, targetPlatform, group.ID); err != nil {
 		return 0, err
 	}
 	if err := enqueueSchedulerOutbox(ctx, txc, service.SchedulerOutboxEventGroupChanged, nil, &group.ID, nil); err != nil {

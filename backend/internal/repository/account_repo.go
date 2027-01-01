@@ -696,11 +696,12 @@ func (r *accountRepository) updateLocked(ctx context.Context, id int64, apply fu
 }
 
 // isUpstreamIdentityConflict reports a violation of the live upstream
-// identity index (migration 133).
+// identity index (migrations 133 and 154).
 func isUpstreamIdentityConflict(err error) bool {
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) {
-		return pqErr.Code == "23505" && pqErr.Constraint == "accounts_platform_upstream_account_uuid_live_key"
+		return pqErr.Code == "23505" && (pqErr.Constraint == "accounts_platform_upstream_account_uuid_live_key" ||
+			pqErr.Constraint == "accounts_platform_upstream_account_identity_live_key")
 	}
 	return false
 }

@@ -1003,12 +1003,22 @@ func insertMarketListingRowTx(ctx context.Context, exec sqlExecutor, accountID, 
 	return err
 }
 
-// CreateApprovedMarketListingTx is the listing creation of a self-onboard
-// approval, inside the approval transaction (the account and its owner
-// history exist; lock order group → listing). The plan must name at least
-// one live, active anthropic tier.
+// CreateApprovedMarketListingTx is the listing creation of an Anthropic
+// self-onboard approval (kept for backward compatibility; see
+// CreateApprovedMarketListingForPlatformTx).
 func CreateApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID, adminUserID int64, plan string) error {
-	tiers, err := lockMarketPlanTiersTx(ctx, q, plan, service.PlatformAnthropic, 0)
+	return CreateApprovedMarketListingForPlatformTx(ctx, q, exec, accountID, ownerUserID, adminUserID, service.PlatformAnthropic, plan)
+}
+
+// CreateApprovedMarketListingForPlatformTx is the listing creation of a
+// self-onboard approval, inside the approval transaction (the account and its
+// owner history exist; lock order group → listing). The plan must name at
+// least one live, active tier matching platform.
+func CreateApprovedMarketListingForPlatformTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID, adminUserID int64, platform, plan string) error {
+	if platform == "" {
+		platform = service.PlatformAnthropic
+	}
+	tiers, err := lockMarketPlanTiersTx(ctx, q, plan, platform, 0)
 	if err != nil {
 		return err
 	}
@@ -1022,11 +1032,20 @@ func CreateApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlEx
 }
 
 // createAutoApprovedMarketListingTx is the listing creation of an automatic
-// self-onboard approval: like CreateApprovedMarketListingTx (same locks, same
-// 自用 row), but a plan without a live, active anthropic tier creates no
-// listing (and is no error), and the event is the system's.
+// Anthropic self-onboard approval (see createAutoApprovedMarketListingForPlatformTx).
 func createAutoApprovedMarketListingTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID int64, plan string) error {
-	tiers, err := lockMarketPlanTiersTx(ctx, q, plan, service.PlatformAnthropic, 0)
+	return createAutoApprovedMarketListingForPlatformTx(ctx, q, exec, accountID, ownerUserID, service.PlatformAnthropic, plan)
+}
+
+// createAutoApprovedMarketListingForPlatformTx is the listing creation of an
+// automatic self-onboard approval: like CreateApprovedMarketListingForPlatformTx
+// (same locks, same 自用 row), but a plan without a live, active tier of
+// platform creates no listing (and is no error), and the event is the system's.
+func createAutoApprovedMarketListingForPlatformTx(ctx context.Context, q sqlQueryer, exec sqlExecutor, accountID, ownerUserID int64, platform, plan string) error {
+	if platform == "" {
+		platform = service.PlatformAnthropic
+	}
+	tiers, err := lockMarketPlanTiersTx(ctx, q, plan, platform, 0)
 	if err != nil {
 		return err
 	}

@@ -303,7 +303,7 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 		           CASE WHEN jsonb_typeof(a.extra->'email') = 'string'
 		                THEN NULLIF(btrim(a.extra->>'email'), '') END
 		       ),
-		       l.status, a.claude_plan_kind, l.plan
+		       l.status, a.claude_plan_kind, COALESCE(a.hosted_plan_kind, a.claude_plan_kind), l.plan
 		FROM accounts a
 		CROSS JOIN (
 			SELECT EXISTS (
@@ -329,17 +329,18 @@ func (r *hostedOwnerRepository) ListCurrentOwnedAccounts(ctx context.Context, ow
 	out := make([]service.HostedOwnerCurrentAccount, 0)
 	for rows.Next() {
 		var (
-			item                     service.HostedOwnerCurrentAccount
-			name, email, marketState sql.NullString
-			kind, marketPlan         sql.NullString
+			item                             service.HostedOwnerCurrentAccount
+			name, email, marketState         sql.NullString
+			kind, hostedPlanKind, marketPlan sql.NullString
 		)
-		if err := rows.Scan(&item.AccountID, &name, &email, &marketState, &kind, &marketPlan); err != nil {
+		if err := rows.Scan(&item.AccountID, &name, &email, &marketState, &kind, &hostedPlanKind, &marketPlan); err != nil {
 			return nil, err
 		}
 		item.ApplicationName = nullStringPtr(name)
 		item.UpstreamEmail = nullStringPtr(email)
 		item.MarketStatus = nullStringPtr(marketState)
 		item.ClaudePlanKind = nullStringPtr(kind)
+		item.HostedPlanKind = nullStringPtr(hostedPlanKind)
 		item.MarketPlan = nullStringPtr(marketPlan)
 		out = append(out, item)
 	}

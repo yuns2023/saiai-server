@@ -2,30 +2,75 @@ package service
 
 import infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 
-// Claude plan kinds: the real plan an owner declares for a hosted account.
-// A setup-token has inference scope only, so the kind cannot be verified: it
-// is a label shown to the owner and to administrators. Selling and routing
+// Hosted plan kinds: the real plan an owner declares for a hosted account.
+// It is a label shown to the owner and to administrators. Selling and routing
 // use the market plan slug (MarketPlanForKind) chosen on the listing; buyers
 // never see the kind.
 const (
+	// Anthropic / Claude
 	HostedPlanKindPro          = "pro"
 	HostedPlanKindTeamStandard = "team_standard"
 	HostedPlanKindMax          = "max"
 	HostedPlanKindTeamPremium  = "team_premium"
 	HostedPlanKindUltra        = "ultra"
+
+	// OpenAI / Codex
+	HostedPlanKindCodexPlus = "codex_plus"
+	HostedPlanKindCodexPro  = "codex_pro"
+	HostedPlanKindCodexTeam = "codex_team"
+
+	// Antigravity
+	HostedPlanKindAgyStandard = "agy_standard"
+	HostedPlanKindAgyPro      = "agy_pro"
+	HostedPlanKindAgyUltra    = "agy_ultra"
+
+	// Grok
+	HostedPlanKindGrokPro   = "grok_pro"
+	HostedPlanKindGrokHeavy = "grok_heavy"
 )
 
 // ErrAccountPlanKindConflict: the account's kind changed since the caller
 // read it (conditional update lost); reload and try again.
 var ErrAccountPlanKindConflict = infraerrors.Conflict("ACCOUNT_PLAN_KIND_CONFLICT", "the account type changed meanwhile; reload and try again")
 
-// ValidHostedPlanKind reports whether kind is one of the five kinds.
+// ValidHostedPlanKind reports whether kind is one of the five Claude kinds.
 func ValidHostedPlanKind(kind string) bool {
-	return MarketPlanForKind(kind) != ""
+	switch kind {
+	case HostedPlanKindPro, HostedPlanKindTeamStandard, HostedPlanKindMax, HostedPlanKindTeamPremium, HostedPlanKindUltra:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidHostedPlanKindForPlatform reports whether kind is a valid declared plan
+// kind for the given self-onboarding platform.
+func ValidHostedPlanKindForPlatform(platform, kind string) bool {
+	switch platform {
+	case PlatformAnthropic:
+		return ValidHostedPlanKind(kind)
+	case PlatformOpenAI:
+		switch kind {
+		case HostedPlanKindCodexPlus, HostedPlanKindCodexPro, HostedPlanKindCodexTeam:
+			return true
+		}
+	case PlatformAntigravity:
+		switch kind {
+		case HostedPlanKindAgyStandard, HostedPlanKindAgyPro, HostedPlanKindAgyUltra:
+			return true
+		}
+	case PlatformGrok:
+		switch kind {
+		case HostedPlanKindGrokPro, HostedPlanKindGrokHeavy:
+			return true
+		}
+	}
+	return false
 }
 
 // MarketPlanForKind maps a kind to the market plan slug it sells under:
-// Pro and Team Standard → pro, Max and Team Premium → max, Ultra → ultra.
+// Claude: Pro / Team Standard → pro, Max / Team Premium → max, Ultra → ultra;
+// Codex / Antigravity / Grok: 1-to-1 slug mapping.
 // "" for an unknown kind.
 func MarketPlanForKind(kind string) string {
 	switch kind {
@@ -35,6 +80,22 @@ func MarketPlanForKind(kind string) string {
 		return "max"
 	case HostedPlanKindUltra:
 		return "ultra"
+	case HostedPlanKindCodexPlus:
+		return "codex_plus"
+	case HostedPlanKindCodexPro:
+		return "codex_pro"
+	case HostedPlanKindCodexTeam:
+		return "codex_team"
+	case HostedPlanKindAgyStandard:
+		return "agy_standard"
+	case HostedPlanKindAgyPro:
+		return "agy_pro"
+	case HostedPlanKindAgyUltra:
+		return "agy_ultra"
+	case HostedPlanKindGrokPro:
+		return "grok_pro"
+	case HostedPlanKindGrokHeavy:
+		return "grok_heavy"
 	default:
 		return ""
 	}
