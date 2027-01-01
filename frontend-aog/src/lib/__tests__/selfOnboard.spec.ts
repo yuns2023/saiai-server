@@ -6,11 +6,13 @@ import {
   checkProxy,
   emptyProxy,
   normalizeAuthCode,
+  normalizeAuthCodeForPlatform,
   ONBOARD_ERROR_CODES,
   onboardCorrelationId,
   onboardErrorCode,
   onboardErrorKey,
   proxyPayload,
+  retryAfterSeconds,
   submitNeedsNewLink,
   type ProxyForm
 } from '../selfOnboard'
@@ -139,13 +141,68 @@ describe('error codes', () => {
     expect(onboardErrorKey({ status: 500, message: 'upstream said something' })).toBe('generic')
   })
 
-  it('keeps the link only for errors raised before the link is used', () => {
-    for (const code of ['SELF_ONBOARD_PROXY_REQUIRED', 'SELF_ONBOARD_PROXY_INVALID', 'SELF_ONBOARD_PROXY_UNAVAILABLE', 'SELF_ONBOARD_RATE_LIMITED', 'SELF_ONBOARD_INVALID_INPUT']) {
+  it('keeps the link only for errors raised before the link is used (including SELF_ONBOARD_AUTH_PENDING)', () => {
+    for (const code of [
+      'SELF_ONBOARD_PROXY_REQUIRED',
+      'SELF_ONBOARD_PROXY_INVALID',
+      'SELF_ONBOARD_PROXY_UNAVAILABLE',
+      'SELF_ONBOARD_RATE_LIMITED',
+      'SELF_ONBOARD_INVALID_INPUT',
+      'SELF_ONBOARD_AUTH_PENDING'
+    ]) {
       expect(submitNeedsNewLink({ reason: code }), code).toBe(false)
     }
-    for (const code of ['SELF_ONBOARD_SESSION_INVALID', 'SELF_ONBOARD_EXCHANGE_FAILED', 'SELF_ONBOARD_PENDING_LIMIT', 'SELF_ONBOARD_ALREADY_HOSTED', 'SELF_ONBOARD_UNAVAILABLE']) {
+    for (const code of [
+      'SELF_ONBOARD_SESSION_INVALID',
+      'SELF_ONBOARD_EXCHANGE_FAILED',
+      'SELF_ONBOARD_PENDING_LIMIT',
+      'SELF_ONBOARD_ALREADY_HOSTED',
+      'SELF_ONBOARD_UNAVAILABLE',
+      'GROK_SUBSCRIPTION_REQUIRED',
+      'GROK_ACCOUNT_BLOCKED',
+      'ANTIGRAVITY_OAUTH_NOT_CONFIGURED',
+      'GROUP_PLATFORM_NOT_AVAILABLE'
+    ]) {
       expect(submitNeedsNewLink({ reason: code }), code).toBe(true)
     }
     expect(submitNeedsNewLink({ status: 0 })).toBe(true)
+  })
+})
+
+describe('normalizeAuthCodeForPlatform', () => {
+  it('keeps exact code#state rules for anthropic', () => {
+    expect(normalizeAuthCodeForPlatform('anthropic', 'abc#xyz')).toBe('abc#xyz')
+    expect(normalizeAuthCodeForPlatform('anthropic', 'raw-code-only')).toBe('')
+  })
+
+  it('accepts full callback URLs, query strings, code#state, or raw codes for openai and antigravity', () => {
+    const oaiUrl = 'http://localhost:1455/auth/callback?code=ac_12345&state=st_67890'
+    const agyUrl = 'https://antigravity.google/oauth-callback?code=4/0A-code_1&state=st_abc'
+    expect(normalizeAuthCodeForPlatform('openai', `  ${oaiUrl}  `)).toBe(oaiUrl)
+    expect(normalizeAuthCodeForPlatform('antigravity', agyUrl)).toBe(agyUrl)
+    expect(normalizeAuthCodeForPlatform('openai', '?code=ac_12345&state=st_1')).toBe('?code=ac_12345&state=st_1')
+    expect(normalizeAuthCodeForPlatform('openai', 'ac_raw_code_only')).toBe('ac_raw_code_only')
+    expect(normalizeAuthCodeForPlatform('antigravity', '4/0A-raw-code')).toBe('4/0A-raw-code')
+    // Rejects URL without code, control chars, or whitespace in raw code.
+    expect(normalizeAuthCodeForPlatform('openai', 'http://localhost:1455/auth/callback?state=only')).toBe('')
+    expect(normalizeAuthCodeForPlatform('openai', 'bad code with space')).toBe('')
+    expect(normalizeAuthCodeForPlatform('antigravity', 'bad\ncode')).toBe('')
+  })
+
+  it('returns empty for grok (device_code needs no pasted code)', () => {
+    expect(normalizeAuthCodeForPlatform('grok', 'anything')).toBe('')
+  })
+})
+
+describe('retryAfterSeconds', () => {
+  it('parses metadata.retry_after_seconds and clamps to 1..300', () => {
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: '10' } })).toBe(10)
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: 15 } })).toBe(15)
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: '999' } })).toBe(300)
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: '0' } })).toBeNull()
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: '-5' } })).toBeNull()
+    expect(retryAfterSeconds({ metadata: { retry_after_seconds: 'abc' } })).toBeNull()
+    expect(retryAfterSeconds({})).toBeNull()
+    expect(retryAfterSeconds(null)).toBeNull()
   })
 })

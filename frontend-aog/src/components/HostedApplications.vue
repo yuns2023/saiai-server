@@ -10,6 +10,7 @@ import { hostedApi, type HostedApplication } from '@/api'
 import { intlLocale } from '@/i18n'
 import { dateTime, shortTime } from '@/lib/format'
 import { planKindName } from '@/lib/hosted'
+import { platformMeta } from '@/lib/platforms'
 import { onboardErrorKey } from '@/lib/selfOnboard'
 import { useAppStore } from '@/stores/app'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -80,6 +81,7 @@ async function confirmCancel(): Promise<void> {
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span class="min-w-0 truncate font-medium">{{ a.display_name }}</span>
+            <span v-if="platformMeta(a.platform)?.badge" class="tag tag-off" data-testid="app-platform">{{ platformMeta(a.platform)?.badge }}</span>
             <span class="tag" :class="statusTag(a.status)" data-testid="app-status">{{ statusLabel(a.status) }}</span>
           </div>
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3">

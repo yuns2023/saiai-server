@@ -71,16 +71,17 @@ const subtitle = computed(() => {
 
 /**
  * Anthropic: "Max 订阅 · 在 Max/Premium 套餐出售" (real plan declared + listing plan if present).
- * Other platforms (Codex / Antigravity / Grok): platform + auth type label (e.g. "Codex OAuth"),
- * plus listing plan if present, instead of falsely reporting "订阅类型未标注".
+ * Other platforms (Codex / Antigravity / Grok): declared hosted_plan_kind when present (e.g. "Codex Plus 订阅"),
+ * else platform + auth type label (e.g. "Codex OAuth"), plus listing plan if present.
  */
 const kindLine = computed(() => {
   const plan = sellPlanName(a.value.market_plan)
   if (a.value.platform && a.value.platform !== 'anthropic') {
-    const label = nonAnthropicKindLabel(a.value.platform, a.value.type)
+    const kind = planKindName(a.value.hosted_plan_kind)
+    const label = kind ? t('hosted.kindLine', { kind }) : nonAnthropicKindLabel(a.value.platform, a.value.type)
     return [label, plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
   }
-  const kind = planKindName(a.value.claude_plan_kind)
+  const kind = planKindName(a.value.hosted_plan_kind ?? a.value.claude_plan_kind)
   return [kind ? t('hosted.kindLine', { kind }) : t('hosted.kindLineUnknown'), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
 })
 

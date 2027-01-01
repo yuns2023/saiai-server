@@ -9,6 +9,7 @@ export const PROXY_PROTOCOLS: readonly ProxyProtocol[] = ['socks5h', 'socks5', '
 export const MAX_DISPLAY_NAME = 64
 export const MAX_AUTH_CODE_BYTES = 4096
 export const MAX_AUTH_STATE_BYTES = 512
+export const MAX_OAUTH_RAW_CODE_BYTES = 2048
 /** Proxy username / password: at most this many characters and MAX_PROXY_FIELD_BYTES bytes each. */
 export const MAX_PROXY_CRED_CHARS = 100
 export const MAX_PROXY_FIELD_BYTES = 255
@@ -131,12 +132,53 @@ export function normalizeAuthCode(raw: string): string {
   return m && s.length <= MAX_AUTH_CODE_BYTES && m[2].length <= MAX_AUTH_STATE_BYTES ? s : ''
 }
 
+function oauthCodeCharsOk(v: string): boolean {
+  if (!v || v.length > MAX_OAUTH_RAW_CODE_BYTES) return false
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i)
+    if (c <= 0x20 || c >= 0x7f || c === 0x23 /* # */ || c === 0x3f /* ? */ || c === 0x26 /* & */) return false
+  }
+  return true
+}
+
+function tokenCharsOk(v: string): boolean {
+  return /^[\x21-\x22\x24-\x7e]+$/.test(v)
+}
+
+/**
+ * Normalises what the user pasted for the selected self-onboarding platform:
+ * - anthropic: exact `code#state` (or callback URL with both code and state);
+ * - openai / antigravity: full callback URL (`http://localhost:...?code=...&state=...`), query string, `code#state`, or raw code;
+ * - grok: device_code flow needs no pasted code (always '').
+ */
+export function normalizeAuthCodeForPlatform(platform: string, raw: string): string {
+  if (platform === 'grok') return ''
+  if (!platform || platform === 'anthropic') return normalizeAuthCode(raw)
+  const s = raw.trim()
+  if (!s || s.length > MAX_AUTH_CODE_BYTES || hasControlChars(s)) return ''
+  if (s.includes('://') || s.startsWith('?') || s.includes('?code=') || s.includes('&code=')) {
+    try {
+      const params = s.startsWith('?') ? new URLSearchParams(s.slice(1)) : new URL(s).searchParams
+      const code = (params.get('code') ?? '').trim()
+      const state = (params.get('state') ?? '').trim()
+      if (!oauthCodeCharsOk(code)) return ''
+      if (state && (state.length > MAX_AUTH_STATE_BYTES || !tokenCharsOk(state))) return ''
+      return s
+    } catch {
+      return ''
+    }
+  }
+  if (s.includes('#')) return normalizeAuthCode(s)
+  return oauthCodeCharsOk(s) ? s : ''
+}
+
 export const ONBOARD_ERROR_CODES = [
   'SELF_ONBOARD_DISABLED',
   'SELF_ONBOARD_PROXY_REQUIRED',
   'SELF_ONBOARD_PROXY_INVALID',
   'SELF_ONBOARD_PROXY_UNAVAILABLE',
   'SELF_ONBOARD_SESSION_INVALID',
+  'SELF_ONBOARD_AUTH_PENDING',
   'SELF_ONBOARD_EXCHANGE_FAILED',
   'SELF_ONBOARD_IDENTITY_MISSING',
   'SELF_ONBOARD_ALREADY_HOSTED',
@@ -145,23 +187,39 @@ export const ONBOARD_ERROR_CODES = [
   'SELF_ONBOARD_NOT_FOUND',
   'SELF_ONBOARD_INVALID_STATE',
   'SELF_ONBOARD_INVALID_INPUT',
-  'SELF_ONBOARD_UNAVAILABLE'
+  'SELF_ONBOARD_UNAVAILABLE',
+  'GROK_SUBSCRIPTION_REQUIRED',
+  'GROK_ACCOUNT_BLOCKED',
+  'ANTIGRAVITY_OAUTH_NOT_CONFIGURED',
+  'GROUP_PLATFORM_NOT_AVAILABLE'
 ] as const
 export type OnboardErrorCode = (typeof ONBOARD_ERROR_CODES)[number]
 
 /**
  * Errors the server raises before it uses up the authorisation link (input
- * checks, limits): the same link can be used again after fixing the input.
- * Every other failure needs a new link.
+ * checks, limits, or non-terminal device-code polling): the same session can
+ * be used again. Every other failure needs a new link / device code.
  */
 const LINK_STILL_VALID: ReadonlySet<string> = new Set([
   'SELF_ONBOARD_PROXY_REQUIRED',
   'SELF_ONBOARD_PROXY_INVALID',
   'SELF_ONBOARD_PROXY_UNAVAILABLE',
   'SELF_ONBOARD_RATE_LIMITED',
-  'SELF_ONBOARD_INVALID_INPUT'
+  'SELF_ONBOARD_INVALID_INPUT',
+  'SELF_ONBOARD_AUTH_PENDING'
 ])
 // SELF_ONBOARD_PENDING_LIMIT is checked again after the code exchange, so the link may be used up: it needs a new one.
+
+/** Reads metadata.retry_after_seconds from SELF_ONBOARD_AUTH_PENDING (positive integer, clamped to 1..300), or null when absent/invalid. */
+export function retryAfterSeconds(err: unknown): number | null {
+  const raw = (err as { metadata?: Record<string, unknown> } | null)?.metadata?.retry_after_seconds
+  let n: number
+  if (typeof raw === 'number') n = raw
+  else if (typeof raw === 'string' && /^\d{1,4}$/.test(raw.trim())) n = Number(raw.trim())
+  else return null
+  if (!Number.isInteger(n) || n < 1) return null
+  return Math.min(300, n)
+}
 
 /** The stable error code of a rejected API call (`reason` in the envelope), if any. */
 export function onboardErrorCode(err: unknown): OnboardErrorCode | null {

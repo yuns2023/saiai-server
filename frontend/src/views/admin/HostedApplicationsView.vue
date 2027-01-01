@@ -37,7 +37,10 @@
 
           <template #cell-display_name="{ row }">
             <div class="max-w-[14rem] whitespace-normal text-sm [overflow-wrap:anywhere]">
-              <div class="font-medium text-gray-900 dark:text-white">{{ row.display_name }}</div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-medium text-gray-900 dark:text-white">{{ row.display_name }}</span>
+                <span v-if="platformBadge(row.platform)" class="badge badge-gray" data-testid="platform-badge">{{ platformBadge(row.platform) }}</span>
+              </div>
               <div v-if="row.upstream_email" class="text-xs text-gray-500 dark:text-dark-400">{{ row.upstream_email }}</div>
               <div class="text-xs text-gray-500 dark:text-dark-400" data-testid="app-kind">{{ kindText(row.plan_kind) }}</div>
             </div>
@@ -120,7 +123,10 @@
       </div>
       <form v-else-if="approveTarget" id="approve-form" class="space-y-4 text-sm" data-testid="approve-dialog" @submit.prevent="confirmApprove">
         <div class="rounded-md bg-gray-50 p-3 dark:bg-dark-800">
-          <div class="font-medium text-gray-900 dark:text-white">{{ approveTarget.display_name }}</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-medium text-gray-900 dark:text-white">{{ approveTarget.display_name }}</span>
+            <span v-if="platformBadge(approveTarget.platform)" class="badge badge-gray" data-testid="approve-platform-badge">{{ platformBadge(approveTarget.platform) }}</span>
+          </div>
           <div class="text-xs text-gray-500 dark:text-dark-400">
             {{ approveTarget.upstream_email }} · {{ t('admin.hostedApplications.applicant') }} {{ approveTarget.user_email || `#${approveTarget.user_id}` }}
           </div>
@@ -204,6 +210,32 @@
             data-testid="market-plan-select"
             @change="planPicked = true"
           />
+          <div
+            v-if="planState === 'loaded' && planPresetButtons.length"
+            class="mt-2 flex flex-wrap gap-1.5"
+            role="group"
+            :aria-label="t('admin.hostedApplications.marketPlanPresets')"
+            data-testid="market-plan-presets"
+          >
+            <button
+              v-for="preset in planPresetButtons"
+              :key="preset.slug"
+              type="button"
+              class="rounded border px-2 py-0.5 text-xs transition-colors"
+              :class="
+                approveForm.market_plan === preset.slug
+                  ? 'border-primary-500 bg-primary-50 font-medium text-primary-700 dark:border-primary-400 dark:bg-primary-900/30 dark:text-primary-300'
+                  : preset.available
+                    ? 'border-gray-200 text-gray-700 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700'
+                    : 'cursor-not-allowed border-gray-200 text-gray-400 opacity-50 dark:border-dark-700 dark:text-dark-500'
+              "
+              :disabled="!preset.available || busy"
+              :data-testid="`market-plan-preset-${preset.slug}`"
+              @click="selectPlanPreset(preset.slug)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
           <p class="input-hint">{{ t('admin.hostedApplications.marketPlanHint') }}</p>
           <p v-if="kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="approve-kind-mismatch">
             {{ t('admin.hostedApplications.kindPlanMismatch', { kind: planKindName(approveTarget?.plan_kind), plan: marketPlanForKind(approveTarget?.plan_kind) }) }}
@@ -285,7 +317,7 @@ import {
   type HostedApplicationStatus
 } from '@/api/admin/hostedApplications'
 import type { AdminGroup, Proxy } from '@/types'
-import { marketPlanOptions } from '@/utils/market'
+import { marketPlanLabel, marketPlanOptions, marketPlanPresets } from '@/utils/market'
 import { kindPlanMismatch, marketPlanForKind, planKindName } from '@/utils/planKind'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatDateTime } from '@/utils/format'
@@ -333,6 +365,18 @@ const columns = computed<Column[]>(() => [
   { key: 'status', label: t('admin.hostedApplications.columns.status') },
   { key: 'actions', label: t('admin.hostedApplications.columns.actions') }
 ])
+
+const APP_PLATFORM_BADGE = new Map<string, string>([
+  ['anthropic', 'Claude'],
+  ['openai', 'Codex'],
+  ['antigravity', 'Antigravity'],
+  ['grok', 'Grok']
+])
+
+function platformBadge(platform: string | null | undefined): string {
+  if (!platform) return ''
+  return APP_PLATFORM_BADGE.get(platform) ?? platform
+}
 
 /** 「类型：Team Standard」, or 未标注 for applications from before kinds. */
 function kindText(kind: string | null | undefined): string {
@@ -430,11 +474,27 @@ const planState = ref<'loading' | 'loaded' | 'failed'>('loading')
 /** The admin picked an option in this dialog (with a failed read, 不开通共享 must be a choice, not the default). */
 const planPicked = ref(false)
 let planSeq = 0
-/** 不开通共享 (default) plus the distinct 套餐 of live Claude market tiers. */
+const approvePlatform = computed(() => approveTarget.value?.platform || 'anthropic')
+
+/** 不开通共享 (default) plus the distinct 套餐 of live market tiers for this application's platform. */
 const planOptions = computed(() => [
   { value: '', label: t('admin.hostedApplications.marketPlanNone') },
-  ...marketPlanOptions(planGroups.value, 'anthropic').map((p) => ({ value: p, label: p }))
+  ...marketPlanOptions(planGroups.value, approvePlatform.value).map((p) => ({ value: p, label: marketPlanLabel(p) || p }))
 ])
+
+const availablePlanSlugs = computed(() => new Set(planOptions.value.map((o) => o.value).filter(Boolean)))
+const planPresetButtons = computed(() =>
+  marketPlanPresets(approvePlatform.value).map((preset) => ({
+    ...preset,
+    available: availablePlanSlugs.value.has(preset.slug)
+  }))
+)
+
+function selectPlanPreset(slug: string) {
+  if (!availablePlanSlugs.value.has(slug)) return
+  approveForm.market_plan = slug
+  planPicked.value = true
+}
 
 async function loadPlanGroups() {
   const mine = ++planSeq

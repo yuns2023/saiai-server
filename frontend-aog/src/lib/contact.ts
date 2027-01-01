@@ -26,6 +26,7 @@ export const ADMIN_CONTACT_KEYS = [
   'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET',
   'onboard.errors.SELF_ONBOARD_IDENTITY_MISSING',
   'onboard.errors.SELF_ONBOARD_ALREADY_HOSTED',
+  'onboard.errors.ANTIGRAVITY_OAUTH_NOT_CONFIGURED',
   'billing.fulfilFailed',
   'crypto.addressUnavailable',
   'crypto.noAddress',

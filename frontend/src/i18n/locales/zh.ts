@@ -4663,7 +4663,7 @@ export default {
     // Hosted self-onboarding applications
     hostedApplications: {
       title: '托管申请',
-      description: '用户自助提交的 Claude 号（setup-token）。批准后会建账号并放进号主的专属托管分组；账号必须走代理，没有直连选项。',
+      description: '用户自助提交的订阅号（Claude / Codex / Antigravity / Grok）。批准后会建账号并放进号主对应平台的专属托管分组；账号必须走代理，没有直连选项。',
       kindLine: '类型：{kind}',
       kindUnknown: '未标注',
       autoApproved: '自动通过',
@@ -4709,6 +4709,7 @@ export default {
       proxyRequired: '请选择一个代理。',
       numbersInvalid: '请检查数值：都是整数；设备上限 1–32，每周期名额 0–设备上限，周期 1–720 小时。',
       marketPlan: '共享套餐',
+      marketPlanPresets: '常用套餐',
       marketPlanNone: '不开通共享',
       marketPlanHint: '选了套餐，批准后号主可以在托管页自己切换「自用 / 共享」（先是自用）；不选则只能自用，之后可在账号的「共享设置」里补。',
       marketPlanEmpty: '还没有设置了套餐的共享档位，只能选「不开通共享」。',
@@ -4741,13 +4742,14 @@ export default {
         SELF_ONBOARD_PROXY_REQUIRED: '必须选择代理。',
         SELF_ONBOARD_PROXY_INVALID: '代理无效或不可用，请换一个。',
         SELF_ONBOARD_PROXY_UNAVAILABLE: '代理不可用，请换一个。',
-        SELF_ONBOARD_ALREADY_HOSTED: '该 Claude 号已在托管中（已有同一上游账号的账号或待审核申请）。',
+        SELF_ONBOARD_ALREADY_HOSTED: '该账号已在托管中（已有同一上游账号的账号或待审核申请）。',
         SELF_ONBOARD_IDENTITY_MISSING: '申请缺少上游身份，不能批准。',
         SELF_ONBOARD_NOT_FOUND: '申请不存在。',
         SELF_ONBOARD_INVALID_STATE: '申请状态已变化（可能已被处理、取消或过期），请刷新。',
         SELF_ONBOARD_INVALID_INPUT: '输入无效，请检查后重试。',
         SELF_ONBOARD_UNAVAILABLE: '服务暂时不可用，请稍后再试。',
-        UPSTREAM_ACCOUNT_ALREADY_EXISTS: '该 Claude 号已存在（上游身份重复）。',
+        GROUP_PLATFORM_NOT_AVAILABLE: '该平台暂未对用户开放，不能批准。',
+        UPSTREAM_ACCOUNT_ALREADY_EXISTS: '该账号已存在（上游身份重复）。',
         MARKET_PLAN_UNKNOWN: '这个套餐没有有效的共享档位，请刷新后重选，或选「不开通共享」。',
         MARKET_PLAN_INVALID: '套餐格式不正确，请刷新后重选。'
       }

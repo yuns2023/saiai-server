@@ -4503,7 +4503,7 @@ export default {
     // Hosted self-onboarding applications
     hostedApplications: {
       title: 'Hosting Applications',
-      description: 'Claude accounts (setup-token) submitted by users. Approving creates the account in the owner\'s own hosted group; it always goes through a proxy, never direct.',
+      description: 'Subscription accounts (Claude / Codex / Antigravity / Grok) submitted by users. Approving creates the account in the owner\'s platform hosted group; it always goes through a proxy, never direct.',
       kindLine: 'Plan: {kind}',
       kindUnknown: 'not set',
       autoApproved: 'Auto-approved',
@@ -4549,6 +4549,7 @@ export default {
       proxyRequired: 'Choose a proxy.',
       numbersInvalid: 'Check the numbers: whole numbers; device limit 1–32, admissions per cycle 0–device limit, cycle 1–720 hours.',
       marketPlan: 'Sharing plan',
+      marketPlanPresets: 'Preset plans',
       marketPlanNone: 'No sharing',
       marketPlanHint: 'With a plan, the owner can switch between self use and shared on the hosted page after approval (it starts as self use); without one it is self use only, and a plan can be set later in the account\'s sharing settings.',
       marketPlanEmpty: 'No sharing tier has a plan yet; only "No sharing" is possible.',
@@ -4581,13 +4582,14 @@ export default {
         SELF_ONBOARD_PROXY_REQUIRED: 'A proxy is required.',
         SELF_ONBOARD_PROXY_INVALID: 'The proxy is invalid or unusable; choose another.',
         SELF_ONBOARD_PROXY_UNAVAILABLE: 'The proxy is unusable; choose another.',
-        SELF_ONBOARD_ALREADY_HOSTED: 'This Claude account is already hosted (an account or pending application with the same upstream account exists).',
+        SELF_ONBOARD_ALREADY_HOSTED: 'This account is already hosted (an account or pending application with the same upstream account exists).',
         SELF_ONBOARD_IDENTITY_MISSING: 'The application has no upstream identity and cannot be approved.',
         SELF_ONBOARD_NOT_FOUND: 'Application not found.',
         SELF_ONBOARD_INVALID_STATE: 'The application changed (handled, cancelled or expired). Please refresh.',
         SELF_ONBOARD_INVALID_INPUT: 'Invalid input. Please check and try again.',
         SELF_ONBOARD_UNAVAILABLE: 'Temporarily unavailable. Please try again later.',
-        UPSTREAM_ACCOUNT_ALREADY_EXISTS: 'This Claude account already exists (duplicate upstream identity).',
+        GROUP_PLATFORM_NOT_AVAILABLE: 'This platform is not currently open to users; approval is not possible.',
+        UPSTREAM_ACCOUNT_ALREADY_EXISTS: 'This account already exists (duplicate upstream identity).',
         MARKET_PLAN_UNKNOWN: 'No live sharing tier uses this plan; reload and pick again, or choose "No sharing".',
         MARKET_PLAN_INVALID: 'Invalid plan; reload and pick again.'
       }
