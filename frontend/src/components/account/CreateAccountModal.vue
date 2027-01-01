@@ -2406,8 +2406,8 @@ import { localizeAntigravityWarnings } from '@/api/admin/antigravity'
 import {
   antigravityPlatformEnabled,
   grokPlatformEnabled,
-  isAntigravitySelfUseGroup,
-  isGrokSelfUseGroup
+  isAntigravityAccountBindableGroup,
+  isGrokAccountBindableGroup
 } from '@/utils/platforms'
 import type {
   CarpoolAPIKeyRef,
@@ -2941,8 +2941,8 @@ const form = reactive({
 const isAntigravity = computed(() => form.platform === 'antigravity')
 const isGrok = computed(() => form.platform === 'grok')
 const createGroupOptions = computed(() => {
-  if (isAntigravity.value) return props.groups.filter(isAntigravitySelfUseGroup)
-  if (isGrok.value) return props.groups.filter(isGrokSelfUseGroup)
+  if (isAntigravity.value) return props.groups.filter(isAntigravityAccountBindableGroup)
+  if (isGrok.value) return props.groups.filter(isGrokAccountBindableGroup)
   return props.groups
 })
 

@@ -77,7 +77,7 @@ export const MARKET_PLAN_PRESETS: Record<MarketSupportedPlatform, readonly Marke
   ]
 }
 
-const MARKET_PLAN_LABELS: Record<string, string> = Object.fromEntries(
+const MARKET_PLAN_LABELS = new Map<string, string>(
   Object.values(MARKET_PLAN_PRESETS)
     .flat()
     .map((p) => [p.slug, p.label])
@@ -93,7 +93,7 @@ export function marketPlanLabel(slug: string | null | undefined): string {
   if (typeof slug !== 'string') return ''
   const trimmed = slug.trim()
   if (!trimmed) return ''
-  return MARKET_PLAN_LABELS[trimmed.toLowerCase()] ?? trimmed
+  return MARKET_PLAN_LABELS.get(trimmed.toLowerCase()) ?? trimmed
 }
 
 /** Server slug rule for a 套餐 (groups.market_plan, approval and listing plan). */

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { antigravityPlatformEnabled, grokPlatformEnabled } from '@/utils/platforms'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -30,7 +31,20 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return { ...actual, useI18n: () => ({ locale: ref('en'), t: (key: string) => key }) }
 })
 
+vi.mock('@/composables/useAntigravitySwitch', () => ({
+  loadAntigravityPlatformSwitch: async () => antigravityPlatformEnabled.value,
+  refreshAntigravityPlatformSwitch: async () => antigravityPlatformEnabled.value,
+  forceAntigravityPlatformDisabled: () => { antigravityPlatformEnabled.value = false }
+}))
+vi.mock('@/composables/useGrokSwitch', () => ({
+  loadGrokPlatformSwitch: async () => grokPlatformEnabled.value,
+  refreshGrokPlatformSwitch: async () => grokPlatformEnabled.value,
+  forceGrokPlatformDisabled: () => { grokPlatformEnabled.value = false }
+}))
+
 import AccountsView from '../AccountsView.vue'
+import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
+import AccountOwnerModal from '@/components/admin/account/AccountOwnerModal.vue'
 import AccountMarketModal from '@/components/admin/account/AccountMarketModal.vue'
 
 const DataTableStub = defineComponent({
@@ -81,6 +95,8 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  antigravityPlatformEnabled.value = false
+  grokPlatformEnabled.value = false
 })
 
 describe('AccountsView market listing tag freshness', () => {
@@ -160,5 +176,64 @@ describe('AccountsView market listing tag freshness', () => {
 
     expect(mocks.getById).toHaveBeenCalledWith(42)
     expect(vm.accounts[0].market_listing).toEqual({ group_id: 51, status: 'listed', ask_rate: '0.25' })
+  })
+
+  it('opens AccountOwnerModal and AccountMarketModal from AccountActionMenu for manageable OpenAI, Antigravity, and Grok accounts', async () => {
+    antigravityPlatformEnabled.value = true
+    grokPlatformEnabled.value = true
+    const oai = row(null, { id: 42, platform: 'openai', type: 'oauth', owner_user_id: 7 })
+    const agy = row(null, { id: 43, platform: 'antigravity', type: 'oauth', owner_user_id: 7, credentials: { agy_v2: true } })
+    const grok = row(null, { id: 44, platform: 'grok', type: 'oauth', owner_user_id: 7, credentials: { grok_v1: true } })
+    const agyUnmarked = row(null, { id: 45, platform: 'antigravity', type: 'oauth', owner_user_id: 7, credentials: {} })
+    mocks.list.mockResolvedValueOnce(page([oai, agy, grok, agyUnmarked]))
+
+    wrapper = shallowMount(AccountsView, {
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          AppLayout: SlotLayout,
+          TablePageLayout: SlotLayout,
+          AccountActionMenu: false,
+          Teleport: true,
+          Icon: true
+        }
+      }
+    })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      menu: { show: boolean; acc: unknown; pos: { top: number; left: number } | null }
+      showOwner: boolean
+      showMarket: boolean
+    }
+
+    for (const acc of [oai, agy, grok]) {
+      vm.showOwner = false
+      vm.showMarket = false
+      Object.assign(vm.menu, { show: true, acc, pos: { top: 0, left: 0 } })
+      await flushPromises()
+      await wrapper.get('[data-testid="menu-set-owner"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.findComponent(AccountOwnerModal).props('show')).toBe(true)
+      expect((wrapper.findComponent(AccountOwnerModal).props('account') as { id: number })?.id).toBe(acc.id)
+
+      Object.assign(vm.menu, { show: true, acc, pos: { top: 0, left: 0 } })
+      await flushPromises()
+      await wrapper.get('[data-testid="menu-market"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.findComponent(AccountMarketModal).props('show')).toBe(true)
+      expect((wrapper.findComponent(AccountMarketModal).props('account') as { id: number })?.id).toBe(acc.id)
+    }
+
+    // Unmarked Antigravity account: menu-set-owner is hidden (read-only), while menu-market opens so admin sees eligibility
+    vm.showOwner = false
+    vm.showMarket = false
+    Object.assign(vm.menu, { show: true, acc: agyUnmarked, pos: { top: 0, left: 0 } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="menu-set-owner"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="menu-market"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(AccountMarketModal).props('show')).toBe(true)
+    expect((wrapper.findComponent(AccountMarketModal).props('account') as { id: number })?.id).toBe(45)
+    expect(wrapper.findComponent(AccountActionMenu).exists()).toBe(true)
   })
 })

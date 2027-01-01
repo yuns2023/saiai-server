@@ -386,11 +386,13 @@ import { proxyAddress } from '@/utils/proxyAddress'
 import type { Account, AccountWritablePlatform, AccountType, PlatformValue, Proxy as AccountProxy, AdminGroup, WindowStats } from '@/types'
 import {
   antigravityPlatformEnabled,
+  isAntigravityAccountBindableGroup,
   isAntigravityAccountManageable,
-  isAntigravitySelfUseGroup,
+  isGroupWritablePlatform,
   isManageableAccount,
   isSupportedPlatform
 } from '@/utils/platforms'
+import { supportsMarketTier } from '@/utils/market'
 import {
   forceAntigravityPlatformDisabled,
   loadAntigravityPlatformSwitch,
@@ -481,7 +483,7 @@ const selTypes = computed<AccountType[]>(() => {
 const hasUnavailableAntigravityGroups = computed(() => {
   if (groupsLoadState.value !== 'loaded') return true
   const availableSelfUseIds = new Set(
-    groups.value.filter(isAntigravitySelfUseGroup).map(g => g.id)
+    groups.value.filter(isAntigravityAccountBindableGroup).map(g => g.id)
   )
   for (const id of selIds.value) {
     const meta = selectedAccountsMeta.value.get(id)
@@ -2054,7 +2056,7 @@ const confirmClearQuotaSnapshot = async () => {
   }
 }
 const handleSetOwner = (account: Account) => {
-  if (isAccountReadOnly(account) || account.platform === 'antigravity' || account.platform === 'grok') return
+  if (isAccountReadOnly(account)) return
   ownerAcc.value = account
   showOwner.value = true
 }
@@ -2071,7 +2073,11 @@ const closeOwnerAssign = () => {
   reload()
 }
 const closeOwnerModal = () => { showOwner.value = false; ownerAcc.value = null }
-const handleMarket = (account: Account) => { marketAcc.value = account; showMarket.value = true }
+const handleMarket = (account: Account) => {
+  if (!account.owner_user_id || !supportsMarketTier(account.platform) || !isGroupWritablePlatform(account.platform)) return
+  marketAcc.value = account
+  showMarket.value = true
+}
 const closeMarketModal = () => { showMarket.value = false; marketAcc.value = null }
 const handlePlanKind = (account: Account) => { planKindAcc.value = account; showPlanKind.value = true }
 const closePlanKindModal = () => { showPlanKind.value = false; planKindAcc.value = null }

@@ -4,9 +4,11 @@ import {
   antigravityPlatformEnabled,
   antigravityUserVisibleEnabled,
   groupWritablePlatforms,
+  isAntigravityAccountBindableGroup,
   isAntigravityDisplayVisible,
   isAntigravityKeySetupEligible,
   isAntigravitySelfUseGroup,
+  isGrokAccountBindableGroup,
   isGrokKeySetupEligible,
   isGrokSelfUseGroup,
   isGroupWritablePlatform,
@@ -86,18 +88,27 @@ describe('antigravity user display scope and key setup eligibility', () => {
       id: 11, platform: 'antigravity', status: 'active' as const,
       market_tier: false, hosted_usage_enabled: false, subscription_type: 'subscription' as const
     }
-    const marketGroup = { ...selfUse, id: 12, market_tier: true }
+    const marketGroup = { ...selfUse, id: 12, market_tier: true, market_pricing: 'fixed' as const }
+    const askMarketGroup = { ...selfUse, id: 16, market_tier: true, market_pricing: 'ask' as const }
     const hostedGroup = { ...selfUse, id: 13, hosted_usage_enabled: true }
     const impossibleGroup = { ...selfUse, id: 15, market_tier: true, hosted_usage_enabled: true }
     const inactiveGroup = { ...selfUse, id: 14, status: 'inactive' as const }
 
-    // Direct group helper allows self-use, hosted, and market_tier groups, but fails closed on missing/non-boolean or both-true
+    // Direct group helper allows self-use, hosted, and market_tier groups (including ask), but fails closed on missing/non-boolean or both-true
     expect(isAntigravitySelfUseGroup(selfUse)).toBe(true)
     expect(isAntigravitySelfUseGroup(marketGroup)).toBe(true)
+    expect(isAntigravitySelfUseGroup(askMarketGroup)).toBe(true)
     expect(isAntigravitySelfUseGroup(hostedGroup)).toBe(true)
     expect(isAntigravitySelfUseGroup(impossibleGroup)).toBe(false)
     expect(isAntigravitySelfUseGroup({ platform: 'antigravity', market_tier: undefined, hosted_usage_enabled: false } as any)).toBe(false)
     expect(isAntigravitySelfUseGroup({ platform: 'antigravity', market_tier: false, hosted_usage_enabled: undefined } as any)).toBe(false)
+
+    // Direct admin account group binding excludes ask tiers while keeping fixed market tiers, self-use, and hosted groups
+    expect(isAntigravityAccountBindableGroup(selfUse)).toBe(true)
+    expect(isAntigravityAccountBindableGroup(marketGroup)).toBe(true)
+    expect(isAntigravityAccountBindableGroup(hostedGroup)).toBe(true)
+    expect(isAntigravityAccountBindableGroup(askMarketGroup)).toBe(false)
+    expect(isAntigravityAccountBindableGroup(impossibleGroup)).toBe(false)
 
     // Hidden when public flag is false
     expect(isAntigravityKeySetupEligible({ group_id: 10, group: selfUse as any }, [selfUse], false)).toBe(false)
@@ -127,8 +138,9 @@ describe('antigravity user display scope and key setup eligibility', () => {
     expect(resolveAntigravityKeyGroup({ group_id: 10, group: { ...selfUse, market_tier: true } as any }, [selfUse])).toBeNull()
     expect(isAntigravityKeySetupEligible({ group_id: 10, group: { ...selfUse, status: 'inactive' } as any }, [selfUse], true)).toBe(false)
 
-    // Active market tier and hosted self-use groups are eligible; impossible (both true), inactive, and invalid group_id fail closed
+    // Active fixed and ask market tiers and hosted self-use groups are eligible for buyer key setup; impossible/inactive fail closed
     expect(isAntigravityKeySetupEligible({ group_id: 12, group: marketGroup as any }, [marketGroup], true)).toBe(true)
+    expect(isAntigravityKeySetupEligible({ group_id: 16, group: askMarketGroup as any }, [askMarketGroup], true)).toBe(true)
     expect(isAntigravityKeySetupEligible({ group_id: 13, group: hostedGroup as any }, [hostedGroup], true)).toBe(true)
     expect(isAntigravityKeySetupEligible({ group_id: 15, group: impossibleGroup as any }, [impossibleGroup], true)).toBe(false)
     expect(isAntigravityKeySetupEligible({ group_id: 14, group: inactiveGroup as any }, [inactiveGroup], true)).toBe(false)
@@ -148,7 +160,8 @@ describe('antigravity user display scope and key setup eligibility', () => {
       id: 21, platform: 'grok', status: 'active' as const,
       market_tier: false, hosted_usage_enabled: false, subscription_type: 'subscription' as const
     }
-    const grokMarket = { ...grokSelfUse, id: 22, market_tier: true }
+    const grokMarket = { ...grokSelfUse, id: 22, market_tier: true, market_pricing: 'fixed' as const }
+    const grokAskMarket = { ...grokSelfUse, id: 27, market_tier: true, market_pricing: 'ask' as const }
     const grokHosted = { ...grokSelfUse, id: 23, hosted_usage_enabled: true }
     const grokImpossible = { ...grokSelfUse, id: 26, market_tier: true, hosted_usage_enabled: true }
     const grokInactive = { ...grokSelfUse, id: 24, status: 'inactive' as const }
@@ -156,9 +169,17 @@ describe('antigravity user display scope and key setup eligibility', () => {
 
     expect(isGrokSelfUseGroup(grokSelfUse)).toBe(true)
     expect(isGrokSelfUseGroup(grokMarket)).toBe(true)
+    expect(isGrokSelfUseGroup(grokAskMarket)).toBe(true)
     expect(isGrokSelfUseGroup(grokHosted)).toBe(true)
     expect(isGrokSelfUseGroup(grokImpossible)).toBe(false)
     expect(isGrokSelfUseGroup({ platform: 'grok', market_tier: undefined, hosted_usage_enabled: false } as any)).toBe(false)
+
+    // Direct admin account group binding excludes ask tiers while keeping fixed market tiers, self-use, and hosted groups
+    expect(isGrokAccountBindableGroup(grokSelfUse)).toBe(true)
+    expect(isGrokAccountBindableGroup(grokMarket)).toBe(true)
+    expect(isGrokAccountBindableGroup(grokHosted)).toBe(true)
+    expect(isGrokAccountBindableGroup(grokAskMarket)).toBe(false)
+    expect(isGrokAccountBindableGroup(grokImpossible)).toBe(false)
 
     expect(isGrokKeySetupEligible({ group_id: 20, group: grokSelfUse as any }, [grokSelfUse], false)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 20, group: grokSelfUse as any }, [grokSelfUse], true)).toBe(true)
@@ -167,6 +188,7 @@ describe('antigravity user display scope and key setup eligibility', () => {
     expect(isGrokKeySetupEligible({ group_id: 20, group: { id: 20, platform: 'grok', status: 'active' } as any }, [], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 20, group: { ...grokSelfUse, market_tier: true } as any }, [grokSelfUse], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 22, group: grokMarket as any }, [grokMarket], true)).toBe(true)
+    expect(isGrokKeySetupEligible({ group_id: 27, group: grokAskMarket as any }, [grokAskMarket], true)).toBe(true)
     expect(isGrokKeySetupEligible({ group_id: 23, group: grokHosted as any }, [grokHosted], true)).toBe(true)
     expect(isGrokKeySetupEligible({ group_id: 26, group: grokImpossible as any }, [grokImpossible], true)).toBe(false)
     expect(isGrokKeySetupEligible({ group_id: 24, group: grokInactive as any }, [grokInactive], true)).toBe(false)

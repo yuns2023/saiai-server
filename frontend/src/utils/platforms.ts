@@ -160,6 +160,29 @@ export function isAntigravitySelfUseGroup(
   )
 }
 
+/**
+ * Strictly true only for Antigravity groups that an administrator may bind
+ * directly to an account: self-use, hosted self-use, or fixed-price market
+ * tiers. Free-price (`ask`) market tiers are excluded (backend forbids direct
+ * admin account bindings on ask tiers; accounts enter only via owner listing).
+ */
+export function isAntigravityAccountBindableGroup(
+  group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled' | 'market_pricing'> | null | undefined
+): boolean {
+  return isAntigravitySelfUseGroup(group) && group?.market_pricing !== 'ask'
+}
+
+/**
+ * Strictly true only for Grok groups that an administrator may bind directly
+ * to an account: self-use, hosted self-use, or fixed-price market tiers.
+ * Free-price (`ask`) market tiers are excluded.
+ */
+export function isGrokAccountBindableGroup(
+  group: Pick<Group | AdminGroup, 'platform' | 'market_tier' | 'hosted_usage_enabled' | 'market_pricing'> | null | undefined
+): boolean {
+  return isGrokSelfUseGroup(group) && group?.market_pricing !== 'ask'
+}
+
 type KeyGroupLike = Partial<Pick<Group | AdminGroup, 'id' | 'platform' | 'status' | 'market_tier' | 'hosted_usage_enabled' | 'subscription_type'>>
 
 function isCompleteKeyGroup(group: KeyGroupLike | null | undefined, expectedId: number): group is KeyGroupLike & {

@@ -155,8 +155,9 @@ describe('AccountsViewAntigravity', () => {
       showOwner: boolean
     }
     const unmarked = mkRow(2, 'antigravity', { credentials: {} })
+    const manageable = mkRow(1, 'antigravity', { credentials: { agy_v2: true } })
     vm.handleDelete(unmarked)
-    vm.handleSetOwner(mkRow(1, 'antigravity'))
+    vm.handleSetOwner(unmarked)
     await vm.handleRecoverState(unmarked)
     await vm.handleRefresh(unmarked)
     await vm.handleToggleSchedulable(unmarked)
@@ -166,6 +167,10 @@ describe('AccountsViewAntigravity', () => {
     expect(mocks.recoverState).not.toHaveBeenCalled()
     expect(mocks.refreshAntigravity).not.toHaveBeenCalled()
     expect(mocks.setSchedulable).not.toHaveBeenCalled()
+
+    // Manageable agy_v2 oauth account with switch ON CAN open set-owner modal
+    vm.handleSetOwner(manageable)
+    expect(vm.showOwner).toBe(true)
   })
 
   it('tracks cross-page selection metadata, prunes Antigravity on switch-off, and revalidates off-page Antigravity before bulk reset status', async () => {
