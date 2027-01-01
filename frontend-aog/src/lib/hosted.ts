@@ -1,6 +1,7 @@
-import type { HostedUsageSummary, OwnedAccount, PlanKind } from '@/api/hosted'
+import type { HostedUsageSummary, HostedWindow, OwnedAccount, PlanKind } from '@/api/hosted'
 import { isZeroDecimal, parseDecimal, rate, sumDecimals } from './format'
 import { fromUnits, groupAskRange, isAskGroup, listPercent, rateUnits } from './market'
+import { platformMeta } from './platforms'
 
 /**
  * Date range for the hosted-account usage API: local calendar days in the UI,
@@ -170,6 +171,40 @@ export function sellPlanName(slug: string | null | undefined): string {
   const s = clean(slug)
   if (!s) return ''
   return SELL_PLAN_NAMES[s.toLowerCase()] ?? planName(s)
+}
+
+const ACCOUNT_TYPE_LABELS: Record<string, string> = {
+  oauth: 'OAuth',
+  'setup-token': 'Setup Token',
+  apikey: 'API Key',
+  upstream: 'Upstream'
+}
+
+/** Platform + auth type label for non-Anthropic hosted accounts (e.g. "Codex OAuth", "Antigravity OAuth", "Grok OAuth"). */
+export function nonAnthropicKindLabel(platform: string | null | undefined, type: string | null | undefined): string {
+  const p = clean(platform)
+  if (!p) return ''
+  const name = platformMeta(p)?.displayName ?? p
+  const t = clean(type).toLowerCase()
+  const typeLabel = t ? ACCOUNT_TYPE_LABELS[t] ?? '' : ''
+  return typeLabel ? `${name} ${typeLabel}` : name
+}
+
+const AGY_WINDOW_KEYS = ['agy_gemini_5h', 'agy_gemini_weekly', 'agy_3p_5h', 'agy_3p_weekly'] as const
+const AGY_FALLBACK_KEYS = ['agy_gemini_weekly', 'agy_3p_weekly'] as const
+const GROK_WINDOW_KEYS = ['grok_daily', 'grok_weekly', 'grok_monthly', 'grok_quota'] as const
+
+/** Main window keys shown in a folded hosted-account statement line, chosen by platform. */
+export function rowLimitWindowKeys(platform: string | null | undefined, windows: readonly Pick<HostedWindow, 'key'>[]): readonly string[] {
+  if (platform === 'antigravity') {
+    const present = AGY_WINDOW_KEYS.filter((k) => windows.some((w) => w.key === k))
+    return present.length ? present : AGY_FALLBACK_KEYS
+  }
+  if (platform === 'grok') {
+    const present = GROK_WINDOW_KEYS.filter((k) => windows.some((w) => w.key === k))
+    return present.length ? present : ['grok_quota']
+  }
+  return ['five_hour', 'seven_day']
 }
 
 const DEC_RE = /^(\d+)(?:\.(\d+))?$/

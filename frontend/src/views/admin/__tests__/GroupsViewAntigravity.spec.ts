@@ -136,4 +136,36 @@ describe('GroupsView: antigravity follows the server platform switch', () => {
     expect(await openSort(w)).toEqual(['4', '3', '1'])
     antigravityPlatformEnabled.value = false
   })
+
+  it('switch on: hosted usage is available for exclusive standard antigravity groups while market tier stays hidden', async () => {
+    switches.load.mockImplementation(async () => {
+      antigravityPlatformEnabled.value = true
+      return true
+    })
+    const agyExclusive = group({
+      id: 4,
+      name: 'agy-hosted-candidate',
+      platform: 'antigravity',
+      is_exclusive: true,
+      subscription_type: 'standard',
+      rate_multiplier: 0,
+      hosted_usage_enabled: false,
+      market_tier: false
+    })
+    groupsApi.list.mockResolvedValue({ items: [agyExclusive], total: 1, page: 1, page_size: 20, pages: 1 })
+    groupsApi.getAll.mockResolvedValue([agyExclusive])
+
+    const w = mount(GroupsView, { global: { stubs } })
+    await flushPromises()
+    const editBtn = w.findAll('button').find((b) => b.text().includes('common.edit'))
+    expect(editBtn).toBeDefined()
+    await editBtn!.trigger('click')
+    await flushPromises()
+
+    const hostedCheckbox = w.find('[data-testid="hosted-usage-checkbox"]')
+    expect(hostedCheckbox.exists()).toBe(true)
+    expect((hostedCheckbox.element as HTMLInputElement).disabled).toBe(false)
+    expect(w.find('[data-testid="market-tier-section"]').exists()).toBe(false)
+    antigravityPlatformEnabled.value = false
+  })
 })

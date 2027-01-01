@@ -24,7 +24,8 @@ import HostedMarket from '@/components/HostedMarket.vue'
 import Icon from '@/components/Icon.vue'
 import { intlLocale } from '@/i18n'
 import { cost, count, dateTime, moneyExact, moneySmart, shortTime } from '@/lib/format'
-import { accountEmailLine, accountTitle, needsAttention, othersKnownZero, planKindName, selfKnownZero, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
+import { accountEmailLine, accountTitle, needsAttention, nonAnthropicKindLabel, othersKnownZero, planKindName, rowLimitWindowKeys, selfKnownZero, sellPlanName, showsEarning, windowEarning } from '@/lib/hosted'
+import { platformMeta } from '@/lib/platforms'
 import { shareState, sharedPricePercent } from '@/lib/market'
 import { useHostedStore } from '@/stores/hosted'
 
@@ -58,6 +59,7 @@ const hosted = useHostedStore()
 const a = computed(() => props.account)
 const title = computed(() => accountTitle(a.value, t))
 const email = computed(() => accountEmailLine(a.value, t))
+const platformBadge = computed(() => platformMeta(a.value.platform)?.badge ?? '')
 const bodyOpen = computed(() => !props.collapsible || props.expanded === true)
 const bodyId = computed(() => `hosted-card-body-${a.value.account_id}`)
 
@@ -68,12 +70,17 @@ const subtitle = computed(() => {
 })
 
 /**
- * "Max 订阅 · 在 Max/Premium 套餐出售": the real plan I declared and, only when the account has a listing, the 套餐
- * that listing sells under (never derived from the kind). Current accounts only.
+ * Anthropic: "Max 订阅 · 在 Max/Premium 套餐出售" (real plan declared + listing plan if present).
+ * Other platforms (Codex / Antigravity / Grok): platform + auth type label (e.g. "Codex OAuth"),
+ * plus listing plan if present, instead of falsely reporting "订阅类型未标注".
  */
 const kindLine = computed(() => {
-  const kind = planKindName(a.value.claude_plan_kind)
   const plan = sellPlanName(a.value.market_plan)
+  if (a.value.platform && a.value.platform !== 'anthropic') {
+    const label = nonAnthropicKindLabel(a.value.platform, a.value.type)
+    return [label, plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
+  }
+  const kind = planKindName(a.value.claude_plan_kind)
   return [kind ? t('hosted.kindLine', { kind }) : t('hosted.kindLineUnknown'), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
 })
 
@@ -154,10 +161,10 @@ const rowPrice = computed(() => {
   if (!v || shareState(v) !== 'shared') return ''
   return t('market.askTimes', { pct: sharedPricePercent(v) })
 })
-/** "5 小时 42% · 7 天 80%": the two main windows; a window the server did not send reads "—". */
+/** Main limit windows in the folded line; a window the server did not send reads "—". */
 const rowLimits = computed(() => {
   if (!a.value.current) return ''
-  return ['five_hour', 'seven_day']
+  return rowLimitWindowKeys(a.value.platform, a.value.windows)
     .map((k) => `${windowLabel(k)} ${pct(a.value.windows.find((w) => w.key === k)?.utilization)}`)
     .join(' · ')
 })
@@ -230,6 +237,7 @@ function earningTitle(s: HostedUsageSummary | null): string | undefined {
           <span class="min-w-0 flex-1">
             <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span class="min-w-0 truncate" :title="title" data-testid="hosted-title">{{ title }}</span>
+              <span v-if="platformBadge" class="tag tag-off" data-testid="hosted-platform">{{ platformBadge }}</span>
               <span v-if="a.status && !ownerStateHidesStatus" class="tag" :class="statusTag(a.status)" data-testid="hosted-status">{{ statusLabel(a.status) }}</span>
               <span v-if="a.current && a.owner_paused" class="tag tag-warn" data-testid="hosted-owner-paused">{{ t('hosted.ownerPaused') }}</span>
               <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>
@@ -248,6 +256,7 @@ function earningTitle(s: HostedUsageSummary | null): string | undefined {
       <div v-else class="min-w-0">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 :id="`hosted-name-${a.account_id}`" class="min-w-0 truncate text-base font-medium" :title="title" data-testid="hosted-title">{{ title }}</h3>
+          <span v-if="platformBadge" class="tag tag-off" data-testid="hosted-platform">{{ platformBadge }}</span>
           <span v-if="a.status && !ownerStateHidesStatus" class="tag" :class="statusTag(a.status)" data-testid="hosted-status">{{ statusLabel(a.status) }}</span>
           <span v-if="a.current && a.owner_paused" class="tag tag-warn" data-testid="hosted-owner-paused">{{ t('hosted.ownerPaused') }}</span>
           <span v-if="a.current && a.withdraw_requested" class="tag tag-off" data-testid="hosted-withdraw-requested">{{ t('hosted.withdrawRequested') }}</span>

@@ -1,7 +1,7 @@
 export default {
   hostedUsage: {
     adminLabel: 'Independent hosted-account metering',
-    adminHint: 'Requires an exclusive standard OpenAI or Anthropic group. The rate multiplier is the hosting service fee: the wallet is charged the standard price (site model pricing) × the rate; 0 = not charged (no balance needed). Key quotas and window limits still count the standard price. Hosted requests do not add platform account cost. Existing counters are neither reset nor backfilled.',
+    adminHint: 'Requires an exclusive standard OpenAI, Anthropic, Antigravity, or Grok group. The rate multiplier is the hosting service fee: the wallet is charged the standard price (site model pricing) × the rate; 0 = not charged (no balance needed). Key quotas and window limits still count the standard price. Hosted requests do not add platform account cost. Existing counters are neither reset nor backfilled.',
     adminBlockedReason: 'Use an exclusive standard group with a valid rate multiplier of 0 or more.',
     feeRateLabel: 'Hosting fee rate (× standard price, 0 = not charged)',
     feeRateHint: 'Hosted groups charge the standard price × this rate; user-specific rates, model multipliers and user discounts do not apply.',
@@ -389,7 +389,15 @@ export default {
     "five_hour": "5-hour quota",
     "seven_day": "Weekly quota",
     "seven_day_sonnet": "Sonnet weekly quota",
-    "seven_day_fable": "Model-specific weekly quota"
+    "seven_day_fable": "Model-specific weekly quota",
+    "agy_gemini_5h": "Gemini 5-hour quota",
+    "agy_gemini_weekly": "Gemini weekly quota",
+    "agy_3p_5h": "Claude/GPT 5-hour quota",
+    "agy_3p_weekly": "Claude/GPT weekly quota",
+    "grok_daily": "Grok daily quota",
+    "grok_weekly": "Grok weekly quota",
+    "grok_monthly": "Grok monthly quota",
+    "grok_quota": "Grok quota"
   },
   "statuses": {
     "available": "Available",
@@ -397,6 +405,7 @@ export default {
     "expired": "Expired",
     "rate_limited": "Quota or rate limited",
     "temporarily_unavailable": "Temporarily unavailable",
+    "quota_exhausted": "Quota exhausted",
     "needs_attention": "Administrator action needed"
   }
 },
@@ -2521,7 +2530,7 @@ export default {
       enterGroupName: 'Enter group name',
       optionalDescription: 'Optional description',
       platformHint: 'Select the platform this group is associated with',
-      antigravityHint: 'Antigravity is controlled by runtime switches. Only self-use groups (not market tiers and not hosted groups) can bind Antigravity OAuth accounts.',
+      antigravityHint: 'Antigravity is controlled by runtime switches. Only self-use or hosted groups (not market tiers) can bind Antigravity OAuth accounts.',
       platformNotEditable: 'Platform cannot be changed after creation',
       rateMultiplierHint: 'Cost multiplier for this group (e.g., 1.5 = 150% of base cost)',
       exclusiveHint: 'Exclusive group, manually assign to specific users',
@@ -3813,7 +3822,7 @@ export default {
           ANTIGRAVITY_ACCOUNT_NOT_MANAGEABLE: 'This Antigravity account is read-only or not manageable in v2 mode.',
           ANTIGRAVITY_CREDENTIALS_MANAGED_BY_OAUTH: 'Antigravity credentials can only be updated through OAuth re-authorization.',
           ANTIGRAVITY_ACCOUNT_TYPE_IMMUTABLE: 'Antigravity account type cannot be changed from oauth.',
-          ANTIGRAVITY_GROUP_SELF_USE_ONLY: 'Antigravity accounts may only bind to self-use groups (non-market, non-hosted).',
+          ANTIGRAVITY_GROUP_SELF_USE_ONLY: 'Antigravity accounts cannot bind to market-tier groups.',
           ANTIGRAVITY_GROUP_INVALID: 'Invalid group selection for Antigravity.',
           GROUP_NOT_FOUND: 'One or more referenced groups do not exist.',
           INVALID_PROXY: 'The selected proxy does not exist or is invalid.',

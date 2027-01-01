@@ -37,6 +37,19 @@ func TestHostedUsageRequiresExplicitNarrowPolicy(t *testing.T) {
 			require.Error(t, g.ValidateHostedUsage())
 		})
 	}
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformAntigravity, PlatformGrok} {
+		t.Run("supported_"+platform, func(t *testing.T) {
+			g := hostedUsageGroup()
+			g.Platform = platform
+			require.True(t, g.UsesHostedUsage())
+			require.NoError(t, g.ValidateHostedUsage())
+			g.RateMultiplier = 0.15
+			require.True(t, g.UsesHostedUsage())
+			require.Equal(t, 0.15, g.HostedFeeRate())
+			require.False(t, g.HostedChargeFree())
+			require.NoError(t, g.ValidateHostedUsage())
+		})
+	}
 	g := hostedUsageGroup()
 	require.NoError(t, g.ValidateHostedUsage())
 	g.HostedUsageEnabled = false
@@ -135,10 +148,26 @@ func TestHostedUsageAccountBudgetIsIndependentOfPlatformCostSnapshot(t *testing.
 func TestHostedUsageEligibilityNeedsNoWalletButKeepsKeyLimits(t *testing.T) {
 	now := time.Now()
 	loader := &hostedKeyRepo{data: &APIKeyRateLimitData{Usage5h: 200, Window5hStart: &now}}
-	svc := &BillingCacheService{cfg: &config.Config{}, apiKeyRateLimitLoader: loader}
-	g := hostedUsageGroup()
-	require.NoError(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, &APIKey{ID: 2}, g, nil))
-	require.ErrorIs(t, svc.CheckBillingEligibility(context.Background(), &User{ID: 1}, &APIKey{ID: 2, RateLimit5h: 200}, g, nil), ErrAPIKeyRateLimit5hExceeded)
+	userRepo := &hostedUserRepo{user: &User{ID: 1, Balance: 0}}
+	svc := &BillingCacheService{cfg: &config.Config{}, userRepo: userRepo, apiKeyRateLimitLoader: loader}
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformAntigravity, PlatformGrok} {
+		t.Run(platform, func(t *testing.T) {
+			g := hostedUsageGroup()
+			g.Platform = platform
+			// 0-fee hosted group skips wallet balance check ($0 user passes), but keeps key rate limits.
+			userRepo.user = &User{ID: 1, Balance: 0}
+			require.NoError(t, svc.CheckBillingEligibility(context.Background(), userRepo.user, &APIKey{ID: 2}, g, nil))
+			require.ErrorIs(t, svc.CheckBillingEligibility(context.Background(), userRepo.user, &APIKey{ID: 2, RateLimit5h: 200}, g, nil), ErrAPIKeyRateLimit5hExceeded)
+
+			// Non-zero fee hosted group requires positive wallet balance.
+			feeGroup := hostedUsageGroup()
+			feeGroup.Platform = platform
+			feeGroup.RateMultiplier = 0.1
+			require.ErrorIs(t, svc.CheckBillingEligibility(context.Background(), userRepo.user, &APIKey{ID: 2}, feeGroup, nil), ErrInsufficientBalance)
+			userRepo.user = &User{ID: 1, Balance: 1.0}
+			require.NoError(t, svc.CheckBillingEligibility(context.Background(), userRepo.user, &APIKey{ID: 2}, feeGroup, nil))
+		})
+	}
 }
 
 type hostedKeyRepo struct {

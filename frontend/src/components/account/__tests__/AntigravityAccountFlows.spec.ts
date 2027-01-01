@@ -156,7 +156,7 @@ describe('AntigravityAccountFlows', () => {
     await flushPromises()
     expect(w.find('[data-testid="antigravity-oauth-only-notice"]').exists()).toBe(true)
     const gs = w.findComponent({ name: 'GroupSelector' })
-    expect((gs.props('groups') as Array<{ id: number }>).map(g => g.id)).toEqual([101])
+    expect((gs.props('groups') as Array<{ id: number }>).map(g => g.id)).toEqual([101, 103])
     w.unmount()
   })
 

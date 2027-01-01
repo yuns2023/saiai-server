@@ -183,7 +183,7 @@ func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Clie
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 
 	rows, err := txClient.QueryContext(ctx,
-		`SELECT id, platform, market_tier, hosted_usage_enabled
+		`SELECT id, platform, market_tier
 		 FROM groups
 		 WHERE id = ANY($1) AND deleted_at IS NULL
 		 ORDER BY id
@@ -199,8 +199,8 @@ func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Clie
 	for rows.Next() {
 		var id int64
 		var platform string
-		var marketTier, hostedUsageEnabled bool
-		if err := rows.Scan(&id, &platform, &marketTier, &hostedUsageEnabled); err != nil {
+		var marketTier bool
+		if err := rows.Scan(&id, &platform, &marketTier); err != nil {
 			return err
 		}
 		found++
@@ -210,10 +210,10 @@ func lockAndValidateGroupsForAccountTx(ctx context.Context, txClient *dbent.Clie
 			}
 			return service.ErrAntigravityGroupInvalid
 		}
-		if accountPlatform == service.PlatformAntigravity && (marketTier || hostedUsageEnabled) {
+		if accountPlatform == service.PlatformAntigravity && marketTier {
 			return service.ErrAntigravityGroupSelfUseOnly
 		}
-		if accountPlatform == service.PlatformGrok && (marketTier || hostedUsageEnabled) {
+		if accountPlatform == service.PlatformGrok && marketTier {
 			return service.ErrGrokGroupInvalid
 		}
 	}
@@ -765,17 +765,30 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 	return r.listWithFilters(ctx, params, platform, accountType, status, search, groupID, sort)
 }
 
+// hostedGroupAccountVisibilityPredicates builds the platform visibility
+// predicates for owner-facing hosted account lists so hidden platforms are
+// excluded before counting and paginating (even in mixed groups).
+func hostedGroupAccountVisibilityPredicates() []dbpredicate.Account {
+	var extra []dbpredicate.Account
+	if !service.IsGroupPlatformUserVisible(service.PlatformAntigravity) {
+		extra = append(extra, dbaccount.PlatformNEQ(service.PlatformAntigravity))
+	}
+	if !service.IsGroupPlatformUserVisible(service.PlatformGrok) {
+		extra = append(extra, dbaccount.PlatformNEQ(service.PlatformGrok))
+	}
+	return extra
+}
+
 // ListHostedGroupAccounts is the owner-facing (hosted) account list of one
-// group: every member except antigravity accounts, which PR-G1 never shows
-// to users (marked or not). The exclusion is in the query, so the page and
-// its total never count them. Admin listings use ListWithFilters unchanged.
+// group. Hidden platforms (Antigravity / Grok while their user-visible switch
+// is off) are excluded in the query before counting and paginating; groupID <= 0
+// is rejected so the list is always scoped to one group. Admin listings use
+// ListWithFilters unchanged.
 func (r *accountRepository) ListHostedGroupAccounts(ctx context.Context, params pagination.PaginationParams, groupID int64) ([]service.Account, *pagination.PaginationResult, error) {
 	if groupID <= 0 {
 		return nil, nil, service.ErrGroupNotFound
 	}
-	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{},
-		dbaccount.PlatformNEQ(service.PlatformAntigravity),
-		dbaccount.PlatformNEQ(service.PlatformGrok))
+	return r.listWithFilters(ctx, params, "", "", "", "", groupID, service.AccountListSort{}, hostedGroupAccountVisibilityPredicates()...)
 }
 
 func (r *accountRepository) listWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, sort service.AccountListSort, extra ...dbpredicate.Account) ([]service.Account, *pagination.PaginationResult, error) {

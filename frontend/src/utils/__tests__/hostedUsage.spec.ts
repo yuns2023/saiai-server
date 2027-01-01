@@ -8,10 +8,12 @@ import en from '@/i18n/locales/en'
 const base = { platform: 'openai', is_exclusive: true, subscription_type: 'standard', rate_multiplier: 0 }
 
 describe('isHostedUsageEligible', () => {
-  it('accepts a zero-rate exclusive standard OpenAI or Anthropic group', () => {
+  it('accepts a zero-rate exclusive standard OpenAI, Anthropic, Antigravity, or Grok group', () => {
     expect(isHostedUsageEligible(base)).toBe(true)
     expect(isHostedUsageEligible({ ...base, rate_multiplier: '0' })).toBe(true)
     expect(isHostedUsageEligible({ ...base, platform: 'anthropic' })).toBe(true)
+    expect(isHostedUsageEligible({ ...base, platform: 'antigravity' })).toBe(true)
+    expect(isHostedUsageEligible({ ...base, platform: 'grok' })).toBe(true)
   })
 
   it('accepts any finite non-negative rate as the hosting fee', () => {
@@ -24,6 +26,8 @@ describe('isHostedUsageEligible', () => {
   it('offers the hosted option only on supported platforms', () => {
     expect(supportsHostedUsage('openai')).toBe(true)
     expect(supportsHostedUsage('anthropic')).toBe(true)
+    expect(supportsHostedUsage('antigravity')).toBe(true)
+    expect(supportsHostedUsage('grok')).toBe(true)
     expect(supportsHostedUsage('gemini')).toBe(false)
     expect(supportsHostedUsage(undefined)).toBe(false)
   })

@@ -1390,7 +1390,7 @@ func validateGrokGroupIDs(ctx context.Context, groupRepo GroupRepository, groupI
 		if g == nil {
 			return ErrGroupNotFound
 		}
-		if g.Platform != PlatformGrok || g.MarketTier || g.HostedUsageEnabled {
+		if g.Platform != PlatformGrok || g.MarketTier {
 			return ErrGrokGroupInvalid
 		}
 	}
