@@ -75,7 +75,7 @@ func (s *handlerHostedStore) ConsumeSession(_ context.Context, id string, userID
 	return &cp, nil
 }
 
-func (s *handlerHostedStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, now time.Time) (*service.HostedDevicePollClaim, error) {
+func (s *handlerHostedStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*service.HostedDevicePollClaim, error) {
 	sess, ok := s.sessions[id]
 	if !ok || sess.UserID != userID || sess.Purpose != purpose || !now.Before(sess.ExpiresAt) {
 		return &service.HostedDevicePollClaim{Status: service.HostedDevicePollInvalid}, nil
@@ -94,8 +94,12 @@ func (s *handlerHostedStore) ClaimDevicePoll(_ context.Context, id string, userI
 	if interval < 5 {
 		interval = 5
 	}
+	lease := leaseSeconds
+	if lease < interval {
+		lease = interval
+	}
 	sess.IntervalSeconds = interval
-	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	sess.NextPollAt = now.Add(time.Duration(lease) * time.Second)
 	cp := *sess
 	return &service.HostedDevicePollClaim{Status: service.HostedDevicePollOK, Session: &cp}, nil
 }

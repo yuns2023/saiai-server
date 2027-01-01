@@ -103,9 +103,9 @@ per user and 10 submissions per 24 h.
   - Cross-platform mismatches (e.g. `platform="grok"` with `plan_kind="max"`) are rejected with `SELF_ONBOARD_INVALID_INPUT` before consuming sessions or quota.
 - **Grok Device Code polling (`SELF_ONBOARD_AUTH_PENDING`):**
   - `Submit` verifies the resolved exchange proxy's hash matches the session's `ProxySnapshotHash` (`SELF_ONBOARD_PROXY_INVALID` on mismatch, session kept).
-  - Redis Lua atomically enforces `next_poll_at` and cumulative `interval_seconds`: polls before `next_poll_at` return HTTP 409 `SELF_ONBOARD_AUTH_PENDING` with `metadata.retry_after_seconds` without calling upstream.
-  - Upstream `authorization_pending` keeps the session and returns `SELF_ONBOARD_AUTH_PENDING` without incrementing the 24 h submission counter.
-  - Upstream `slow_down` atomically increases `interval_seconds` by +5 s (capped at 60 s) and updates `next_poll_at` in Redis, returning `SELF_ONBOARD_AUTH_PENDING` without consuming the session or 24 h quota.
+  - Redis Lua atomically enforces `next_poll_at`, cumulative `interval_seconds` (floor 5 s, ceiling 300 s; upstream intervals > 60 s are preserved), and a bounded in-flight poll lease (`max(interval, flowTimeout + 5 s)`) so overlapping polls on slow upstreams return HTTP 409 `SELF_ONBOARD_AUTH_PENDING` without calling upstream.
+  - Upstream `authorization_pending` releases the in-flight lease to `now + interval_seconds` and returns `SELF_ONBOARD_AUTH_PENDING` without incrementing the 24 h submission counter (fails closed with `SELF_ONBOARD_UNAVAILABLE` if the store update fails).
+  - Upstream `slow_down` atomically increases `interval_seconds` by +5 s (capped at `max(current, 300 s)`) and updates `next_poll_at` in Redis, returning `SELF_ONBOARD_AUTH_PENDING` without consuming the session or 24 h quota (fails closed on store error).
   - Upstream `expired_token` / `access_denied` deletes the session and returns `SELF_ONBOARD_SESSION_INVALID`.
   - On token issuance, the session is deleted, the 24 h `CountSubmit` limit is atomically incremented and enforced (fail closed), and `/v1/user?include=subscription` is verified: blocked accounts (`GROK_ACCOUNT_BLOCKED`) and accounts without Grok Code access (`GROK_SUBSCRIPTION_REQUIRED`) are rejected without creating an application; valid accounts store `grok_v1: true` + `_auth_version` and `xai_user_id` / `email` / `subscription_tier`.
 

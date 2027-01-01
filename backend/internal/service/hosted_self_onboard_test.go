@@ -60,6 +60,7 @@ type hostedFakeStore struct {
 	consumed        int
 	countSubmitErr  error
 	countSubmitBump int64 // extra increment to simulate concurrent terminal submission
+	backoffErr      error
 }
 
 func newHostedFakeStore() *hostedFakeStore {
@@ -93,7 +94,7 @@ func (s *hostedFakeStore) ConsumeSession(_ context.Context, id string, userID in
 	return &cp, nil
 }
 
-func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, now time.Time) (*HostedDevicePollClaim, error) {
+func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*HostedDevicePollClaim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
@@ -119,8 +120,12 @@ func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID i
 	if interval < hostedSelfOnboardMinPollIntervalSec {
 		interval = hostedSelfOnboardMinPollIntervalSec
 	}
+	lease := leaseSeconds
+	if lease < interval {
+		lease = interval
+	}
 	sess.IntervalSeconds = interval
-	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)
+	sess.NextPollAt = now.Add(time.Duration(lease) * time.Second)
 	cp := *sess
 	return &HostedDevicePollClaim{Status: HostedDevicePollOK, Session: &cp}, nil
 }
@@ -128,6 +133,9 @@ func (s *hostedFakeStore) ClaimDevicePoll(_ context.Context, id string, userID i
 func (s *hostedFakeStore) RecordDevicePollBackoff(_ context.Context, id string, userID int64, purpose string, deltaSeconds, maxIntervalSeconds int64, now time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.backoffErr != nil {
+		return 0, s.backoffErr
+	}
 	sess, ok := s.sessions[id]
 	if !ok || sess.UserID != userID || sess.Purpose != purpose {
 		return 0, nil
@@ -137,10 +145,15 @@ func (s *hostedFakeStore) RecordDevicePollBackoff(_ context.Context, id string, 
 		interval = hostedSelfOnboardMinPollIntervalSec
 	}
 	if deltaSeconds > 0 {
-		interval += deltaSeconds
-	}
-	if maxIntervalSeconds > 0 && interval > maxIntervalSeconds {
-		interval = maxIntervalSeconds
+		capSec := interval
+		if maxIntervalSeconds > capSec {
+			capSec = maxIntervalSeconds
+		}
+		if interval+deltaSeconds > capSec {
+			interval = capSec
+		} else {
+			interval += deltaSeconds
+		}
 	}
 	sess.IntervalSeconds = interval
 	sess.NextPollAt = now.Add(time.Duration(interval) * time.Second)

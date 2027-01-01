@@ -82,23 +82,27 @@ const (
 	HostedAuthFlowPKCE                  = "pkce"
 	HostedAuthFlowDeviceCode            = "device_code"
 	hostedSelfOnboardMinPollIntervalSec = 5
-	hostedSelfOnboardMaxPollIntervalSec = 60
+	hostedSelfOnboardMaxPollIntervalSec = 300
 	hostedSelfOnboardSlowDownStepSec    = 5
-	hostedSelfOnboardAuthURLLimit       = 10
-	hostedSelfOnboardAuthURLWindow      = time.Hour
-	hostedSelfOnboardSubmitLimit        = 10
-	hostedSelfOnboardSubmitWindow       = 24 * time.Hour
-	hostedSelfOnboardExchangeDeadline   = 20 * time.Second
-	hostedSelfOnboardResolveTimeout     = 5 * time.Second
-	HostedApplicationPendingMaxAge      = 30 * 24 * time.Hour
-	hostedApplicationListLimit          = 100
-	hostedDisplayNameMaxRunes           = 64
-	hostedRejectReasonMaxRunes          = 500
-	hostedProxyCredentialMaxBytes       = 255
-	hostedProxyCredentialMaxRunes       = 100
-	hostedProxyHostMaxLen               = 253
-	hostedTokenMinLifetime              = time.Hour
-	hostedTokenMaxLifetime              = 2 * 366 * 24 * time.Hour
+	// hostedSelfOnboardPollLeaseSec bounds the in-flight poll lease held while
+	// PollDeviceToken runs, preventing overlapping upstream polls on slow
+	// responses until RecordDevicePollBackoff releases it to exact interval.
+	hostedSelfOnboardPollLeaseSec     = int64(GrokOAuthFlowTimeout/time.Second) + 5
+	hostedSelfOnboardAuthURLLimit     = 10
+	hostedSelfOnboardAuthURLWindow    = time.Hour
+	hostedSelfOnboardSubmitLimit      = 10
+	hostedSelfOnboardSubmitWindow     = 24 * time.Hour
+	hostedSelfOnboardExchangeDeadline = 20 * time.Second
+	hostedSelfOnboardResolveTimeout   = 5 * time.Second
+	HostedApplicationPendingMaxAge    = 30 * 24 * time.Hour
+	hostedApplicationListLimit        = 100
+	hostedDisplayNameMaxRunes         = 64
+	hostedRejectReasonMaxRunes        = 500
+	hostedProxyCredentialMaxBytes     = 255
+	hostedProxyCredentialMaxRunes     = 100
+	hostedProxyHostMaxLen             = 253
+	hostedTokenMinLifetime            = time.Hour
+	hostedTokenMaxLifetime            = 2 * 366 * 24 * time.Hour
 	// hostedApprovalMinTokenValidity: approving a token about to expire
 	// would create an account that dies immediately.
 	hostedApprovalMinTokenValidity = 24 * time.Hour
@@ -155,9 +159,10 @@ type HostedOnboardStore interface {
 	ConsumeSession(ctx context.Context, sessionID string, userID int64, purpose, state string, now time.Time) (*HostedOnboardSession, error)
 	// ClaimDevicePoll atomically verifies owner, purpose, expiry, optional
 	// proxy hash binding, and polling interval (next_poll_at). When allowed,
-	// it advances next_poll_at = now + interval_seconds without deleting the
-	// session so concurrent or rapid polls are throttled before calling upstream.
-	ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, now time.Time) (*HostedDevicePollClaim, error)
+	// it reserves an in-flight lease of max(interval_seconds, leaseSeconds)
+	// without deleting the session so concurrent or overlapping polls are
+	// blocked while upstream is in flight.
+	ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*HostedDevicePollClaim, error)
 	// RecordDevicePollBackoff atomically adjusts interval_seconds (+deltaSeconds,
 	// capped at maxIntervalSeconds) and sets next_poll_at = now + newInterval
 	// on an existing session owned by (userID, purpose), returning the persisted

@@ -47,11 +47,11 @@ return {v[5], v[6] or '', v[7] or '', v[3] or ''}
 
 // hostedOnboardClaimPollScript atomically checks owner, purpose, expiry,
 // proxy snapshot hash binding, and next_poll_at_ms for a Device Code session.
-// On success it advances next_poll_at_ms = now_ms + interval_seconds * 1000
-// without deleting the session so rapid/concurrent polls are blocked before
-// calling upstream.
+// On success it reserves an in-flight lease of max(interval_seconds, lease_sec)
+// without deleting the session so concurrent/overlapping polls are blocked
+// while an upstream PollDeviceToken call is in flight.
 //
-// KEYS[1] session key; ARGV: user_id, purpose, expected_proxy_hash, now_ms.
+// KEYS[1] session key; ARGV: user_id, purpose, expected_proxy_hash, now_ms, lease_sec.
 var hostedOnboardClaimPollScript = redis.NewScript(`
 local v = redis.call('HMGET', KEYS[1], 'user_id', 'purpose', 'expires_at_ms', 'platform', 'device_code', 'interval_seconds', 'proxy_hash', 'next_poll_at_ms')
 if not v[1] or not v[5] or v[5] == '' then
@@ -78,14 +78,17 @@ if next_poll_ms > now_ms then
 end
 local interval = tonumber(v[6]) or 5
 if interval < 5 then interval = 5 end
-local new_next_ms = now_ms + interval * 1000
+local lease = tonumber(ARGV[5]) or interval
+if lease < interval then lease = interval end
+local new_next_ms = now_ms + lease * 1000
 redis.call('HSET', KEYS[1], 'interval_seconds', tostring(interval), 'next_poll_at_ms', tostring(new_next_ms))
 return {'ok', v[4] or '', v[5], tostring(interval), stored_proxy_hash, v[3], tostring(new_next_ms)}
 `)
 
 // hostedOnboardPollBackoffScript atomically updates interval_seconds (+delta,
-// capped at max_interval) and next_poll_at_ms = now_ms + interval * 1000 for
-// a Device Code session owned by (user_id, purpose).
+// capped at max(current_interval, max_interval) so an upstream-supplied
+// interval above max_interval is never shortened) and releases the in-flight
+// lease by setting next_poll_at_ms = now_ms + interval * 1000.
 //
 // KEYS[1] session key; ARGV: user_id, purpose, delta_sec, max_interval_sec, now_ms.
 var hostedOnboardPollBackoffScript = redis.NewScript(`
@@ -96,12 +99,13 @@ end
 local interval = tonumber(v[3]) or 5
 if interval < 5 then interval = 5 end
 local delta = tonumber(ARGV[3]) or 0
-local max_iv = tonumber(ARGV[4]) or 60
+local max_iv = tonumber(ARGV[4]) or 300
 if delta > 0 then
-  interval = interval + delta
-end
-if max_iv > 0 and interval > max_iv then
-  interval = max_iv
+  local cap = interval
+  if max_iv > cap then
+    cap = max_iv
+  end
+  interval = math.min(cap, interval + delta)
 end
 local now_ms = tonumber(ARGV[5]) or 0
 local new_next_ms = now_ms + interval * 1000
@@ -205,9 +209,9 @@ func (s *hostedOnboardStore) ConsumeSession(ctx context.Context, sessionID strin
 	}, nil
 }
 
-func (s *hostedOnboardStore) ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, now time.Time) (*service.HostedDevicePollClaim, error) {
+func (s *hostedOnboardStore) ClaimDevicePoll(ctx context.Context, sessionID string, userID int64, purpose, expectedProxyHash string, leaseSeconds int64, now time.Time) (*service.HostedDevicePollClaim, error) {
 	raw, err := hostedOnboardClaimPollScript.Run(ctx, s.rdb, []string{hostedOnboardSessionKey(sessionID)},
-		strconv.FormatInt(userID, 10), purpose, expectedProxyHash, strconv.FormatInt(now.UnixMilli(), 10)).Result()
+		strconv.FormatInt(userID, 10), purpose, expectedProxyHash, strconv.FormatInt(now.UnixMilli(), 10), strconv.FormatInt(leaseSeconds, 10)).Result()
 	if errors.Is(err, redis.Nil) {
 		return &service.HostedDevicePollClaim{Status: service.HostedDevicePollInvalid}, nil
 	}

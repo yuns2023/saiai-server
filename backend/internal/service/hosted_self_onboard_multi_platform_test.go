@@ -109,6 +109,7 @@ type hostedFakeGrokOAuth struct {
 	pollCalls    int
 	lastProxy    string
 	lastDevCode  string
+	pollHook     func()
 }
 
 func (f *hostedFakeGrokOAuth) ClientID() string {
@@ -126,6 +127,9 @@ func (f *hostedFakeGrokOAuth) PollDeviceToken(_ context.Context, deviceCode, pro
 	f.pollCalls++
 	f.lastDevCode = deviceCode
 	f.lastProxy = proxyURL
+	if f.pollHook != nil {
+		f.pollHook()
+	}
 	if len(f.pollErrQueue) > 0 {
 		err := f.pollErrQueue[0]
 		f.pollErrQueue = f.pollErrQueue[1:]
@@ -733,6 +737,111 @@ func TestHostedGrokTerminalCountSubmitEnforcedFailClosed(t *testing.T) {
 		require.Equal(t, "SELF_ONBOARD_UNAVAILABLE", hostedReason(err))
 		require.Empty(t, h.repo.created, "must fail closed on CountSubmit error")
 	})
+}
+
+func TestHostedGrokInFlightLeasePreventsOverlappingSlowPolls(t *testing.T) {
+	h := newMultiPlatformHostedHarness(t)
+	ctx := context.Background()
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+
+	authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+	require.NoError(t, err)
+	h.grok.pollErr = &grok.OAuthError{Kind: grok.ErrKindAuthorizationPending}
+
+	// Simulate an upstream PollDeviceToken taking 12s (> 5s interval). While it is
+	// in flight at t+6s, a concurrent poll MUST be rejected by the 35s in-flight
+	// lease without hitting upstream; once poll 1 returns authorization_pending,
+	// RecordDevicePollBackoff releases the lease back to now+5s.
+	inFlightChecked := false
+	h.grok.pollHook = func() {
+		if inFlightChecked {
+			return
+		}
+		inFlightChecked = true
+		h.now = h.now.Add(6 * time.Second)
+		_, overlapErr := h.svc.Submit(ctx, 5, HostedSubmitInput{
+			Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+		})
+		appErr := infraerrors.FromError(overlapErr)
+		require.Equal(t, int32(409), appErr.Code)
+		require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
+		require.Equal(t, "29", appErr.Metadata["retry_after_seconds"], "35s lease minus 6s elapsed")
+		require.Equal(t, 1, h.grok.pollCalls, "overlapping poll must not call upstream")
+		// Finish upstream call 6s later (t+12s).
+		h.now = h.now.Add(6 * time.Second)
+	}
+
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+	})
+	require.True(t, inFlightChecked)
+	appErr := infraerrors.FromError(err)
+	require.Equal(t, "SELF_ONBOARD_AUTH_PENDING", appErr.Reason)
+	require.Equal(t, "5", appErr.Metadata["retry_after_seconds"], "lease released back to exact 5s interval")
+
+	// 5s after completion, the next poll is allowed (not blocked for 35s!).
+	h.grok.pollHook = nil
+	h.grok.pollErr = nil
+	h.now = h.now.Add(5 * time.Second)
+	app, err := h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PlatformGrok, app.Platform)
+	require.Equal(t, 2, h.grok.pollCalls)
+}
+
+func TestHostedGrokBackoffPersistFailureFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"authorization_pending", &grok.OAuthError{Kind: grok.ErrKindAuthorizationPending}},
+		{"slow_down", &grok.OAuthError{Kind: grok.ErrKindSlowDown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMultiPlatformHostedHarness(t)
+			domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+			authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+			require.NoError(t, err)
+			h.grok.pollErr = tc.err
+			h.store.backoffErr = errors.New("redis write failed")
+
+			_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+				Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+			})
+			require.Equal(t, "SELF_ONBOARD_UNAVAILABLE", hostedReason(err))
+		})
+	}
+}
+
+func TestHostedGrokPreservesUpstreamIntervalAbove60s(t *testing.T) {
+	h := newMultiPlatformHostedHarness(t)
+	ctx := context.Background()
+	domain.SetGrokSwitches(domain.GrokSwitches{PlatformEnabled: true, UserVisibleEnabled: true})
+	h.grok.startResp.Interval = 90
+
+	authOut, err := h.svc.CreateAuthURLForPlatform(ctx, 5, HostedAuthURLInput{Platform: PlatformGrok})
+	require.NoError(t, err)
+	require.Equal(t, int64(90), authOut.IntervalSeconds, "upstream interval > 60s must not be clamped down")
+
+	h.grok.pollErrQueue = []error{
+		&grok.OAuthError{Kind: grok.ErrKindAuthorizationPending},
+		&grok.OAuthError{Kind: grok.ErrKindSlowDown},
+	}
+
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+	})
+	require.Equal(t, "90", infraerrors.FromError(err).Metadata["retry_after_seconds"])
+
+	h.now = h.now.Add(90 * time.Second)
+	_, err = h.svc.Submit(ctx, 5, HostedSubmitInput{
+		Platform: PlatformGrok, SessionID: authOut.SessionID, DisplayName: "g", PlanKind: HostedPlanKindGrokPro,
+	})
+	require.Equal(t, "95", infraerrors.FromError(err).Metadata["retry_after_seconds"])
+	require.Equal(t, int64(95), h.store.sessions[authOut.SessionID].IntervalSeconds)
 }
 
 func TestHostedMultiPlatformSessionPlatformMismatchRejected(t *testing.T) {

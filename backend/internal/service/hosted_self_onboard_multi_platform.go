@@ -742,9 +742,10 @@ func (s *HostedSelfOnboardService) submitGrok(
 	}
 
 	// Atomically verify session owner/purpose/expiry, proxy hash binding, and
-	// polling interval (next_poll_at) without deleting the session.
+	// polling interval (next_poll_at) while reserving a bounded in-flight lease
+	// longer than GrokOAuthFlowTimeout so slow upstream calls cannot overlap.
 	proxyHash := sha256Hex(proxyURL)
-	claim, err := s.store.ClaimDevicePoll(ctx, in.SessionID, userID, hostedSelfOnboardPurposeGrok, proxyHash, s.now())
+	claim, err := s.store.ClaimDevicePoll(ctx, in.SessionID, userID, hostedSelfOnboardPurposeGrok, proxyHash, hostedSelfOnboardPollLeaseSec, s.now())
 	if err != nil {
 		return nil, ErrSelfOnboardUnavailable.WithCause(err)
 	}
@@ -772,27 +773,30 @@ func (s *HostedSelfOnboardService) submitGrok(
 	tokResp, err := s.grokOAuthClient.PollDeviceToken(pollCtx, session.DeviceCode, proxyURL)
 	if err != nil {
 		if grok.IsOAuthErrorKind(err, grok.ErrKindAuthorizationPending) {
-			retryAfter := session.IntervalSeconds
-			if updatedInterval, bErr := s.store.RecordDevicePollBackoff(
+			updatedInterval, bErr := s.store.RecordDevicePollBackoff(
 				context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok,
 				0, hostedSelfOnboardMaxPollIntervalSec, s.now(),
-			); bErr == nil && updatedInterval > 0 {
-				retryAfter = updatedInterval
+			)
+			if bErr != nil {
+				return nil, ErrSelfOnboardUnavailable.WithCause(bErr)
 			}
-			return nil, newSelfOnboardAuthPendingError(retryAfter)
+			if updatedInterval <= 0 {
+				return nil, ErrSelfOnboardSessionInvalid
+			}
+			return nil, newSelfOnboardAuthPendingError(updatedInterval)
 		}
 		if grok.IsOAuthErrorKind(err, grok.ErrKindSlowDown) {
-			retryAfter := session.IntervalSeconds + hostedSelfOnboardSlowDownStepSec
-			if retryAfter > hostedSelfOnboardMaxPollIntervalSec {
-				retryAfter = hostedSelfOnboardMaxPollIntervalSec
-			}
-			if updatedInterval, bErr := s.store.RecordDevicePollBackoff(
+			updatedInterval, bErr := s.store.RecordDevicePollBackoff(
 				context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok,
 				hostedSelfOnboardSlowDownStepSec, hostedSelfOnboardMaxPollIntervalSec, s.now(),
-			); bErr == nil && updatedInterval > 0 {
-				retryAfter = updatedInterval
+			)
+			if bErr != nil {
+				return nil, ErrSelfOnboardUnavailable.WithCause(bErr)
 			}
-			return nil, newSelfOnboardAuthPendingError(retryAfter)
+			if updatedInterval <= 0 {
+				return nil, ErrSelfOnboardSessionInvalid
+			}
+			return nil, newSelfOnboardAuthPendingError(updatedInterval)
 		}
 		if grok.IsOAuthErrorKind(err, grok.ErrKindExpiredToken) || grok.IsOAuthErrorKind(err, grok.ErrKindAccessDenied) {
 			_ = s.store.DeleteSession(context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok)
@@ -802,6 +806,12 @@ func (s *HostedSelfOnboardService) submitGrok(
 		if grok.IsOAuthErrorKind(err, grok.ErrKindAccountAuthRevoked) || grok.IsOAuthErrorKind(err, grok.ErrKindClientConfig) {
 			_ = s.store.DeleteSession(context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok)
 			_, _ = s.store.CountSubmit(context.WithoutCancel(ctx), userID, hostedSelfOnboardSubmitWindow)
+		} else {
+			// Release the in-flight lease back to the normal interval on transient failures.
+			_, _ = s.store.RecordDevicePollBackoff(
+				context.WithoutCancel(ctx), in.SessionID, userID, hostedSelfOnboardPurposeGrok,
+				0, hostedSelfOnboardMaxPollIntervalSec, s.now(),
+			)
 		}
 		s.log(ctx).Warn("hosted self-onboard grok poll failed",
 			zap.String("stage", "device_poll"),

@@ -84,11 +84,29 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
-	if err := guardAccountPlatformCreate(ctx, r.client, account); err != nil {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
 		return err
 	}
-	if err := r.saveNewAccount(ctx, account); err != nil {
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		// Caller already holds an open ent transaction; reuse it.
+		txClient = r.client
+	}
+	if err := guardAccountPlatformCreate(ctx, txClient, account); err != nil {
 		return err
+	}
+	txRepo := &accountRepository{client: txClient, sql: txClient}
+	if err := txRepo.saveNewAccount(ctx, account); err != nil {
+		return err
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account create failed: account=%d err=%v", account.ID, err)
@@ -292,7 +310,7 @@ func (r *accountRepository) saveNewAccount(ctx context.Context, account *service
 	}
 	if upstreamUUID != nil && account.Platform == service.PlatformAnthropic && r.sql != nil {
 		if _, err := r.sql.ExecContext(ctx,
-			"UPDATE accounts SET upstream_account_identity = $2 WHERE id = $1",
+			"UPDATE accounts SET upstream_account_identity = $2::text WHERE id = $1",
 			created.ID, *upstreamUUID); err != nil {
 			if isUpstreamIdentityConflict(err) {
 				return service.ErrUpstreamAccountAlreadyExists
@@ -717,8 +735,8 @@ func syncAnthropicUpstreamIdentityTx(ctx context.Context, exec sqlExecutor, id i
 	if newUUID, ok := service.AccountUpstreamUUIDFromExtra(locked); ok &&
 		(locked.UpstreamAccountUUID == nil || *locked.UpstreamAccountUUID != newUUID) {
 		if _, err := exec.ExecContext(ctx,
-			"UPDATE accounts SET upstream_account_uuid = $2, upstream_account_identity = $2 WHERE id = $1",
-			id, newUUID); err != nil {
+			"UPDATE accounts SET upstream_account_uuid = $2::uuid, upstream_account_identity = $3::text WHERE id = $1",
+			id, newUUID, newUUID); err != nil {
 			if isUpstreamIdentityConflict(err) {
 				return service.ErrUpstreamAccountAlreadyExists
 			}

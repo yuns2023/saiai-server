@@ -107,8 +107,8 @@ func TestSyncAnthropicUpstreamIdentityTx(t *testing.T) {
 	}
 	require.NoError(t, syncAnthropicUpstreamIdentityTx(ctx, exec, 42, &prev, acc))
 	require.Len(t, exec.queries, 1)
-	require.Contains(t, exec.queries[0], "upstream_account_uuid = $2, upstream_account_identity = $2")
-	require.Equal(t, []any{int64(42), uuidB}, exec.args[0])
+	require.Contains(t, exec.queries[0], "upstream_account_uuid = $2::uuid, upstream_account_identity = $3::text")
+	require.Equal(t, []any{int64(42), uuidB, uuidB}, exec.args[0])
 	require.NotNil(t, acc.UpstreamAccountUUID)
 	require.Equal(t, uuidB, *acc.UpstreamAccountUUID)
 
