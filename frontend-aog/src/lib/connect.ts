@@ -139,10 +139,10 @@ export function installCodeCommand(shell: Shell, origin: string, code: string): 
 }
 
 /**
- * Install commands requested automatically for a just-created key, per `${keyId}:${kind}`. Kept for the page's
- * lifetime (not per panel), so closing and opening the panel again does not issue another code: the server
- * allows a few codes per user per window, and a code is never needed twice. Later codes are requested with the
- * button.
+ * Install commands requested automatically when opening a setup panel or switching shell tabs, per
+ * `${keyId}:${kind}`. Kept for the page's lifetime (not per panel), so closing and opening the panel again
+ * does not issue another code: the server allows a few codes per user per window, and a code is never needed
+ * twice. Later codes are requested with the button.
  */
 const autoInstallCodeClaims = new Set<string>()
 

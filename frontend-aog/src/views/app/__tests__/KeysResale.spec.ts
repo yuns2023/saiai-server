@@ -249,8 +249,9 @@ describe('KeysView resale: create', () => {
   it('ZH wording', async () => {
     const { w } = await mountKeys({ locale: 'zh' })
     const form = await openCreate(w)
-    expect(form.get('[data-testid=key-mode]').text()).toContain('自己用')
-    expect(form.get('[data-testid=key-mode]').text()).toContain('转卖或转交给别人')
+    expect(form.get('[data-testid=key-mode]').text()).toContain('用途')
+    expect(form.get('[data-testid=key-mode]').text()).toContain('自用')
+    expect(form.get('[data-testid=key-mode]').text()).toContain('转卖')
     await pickResale(form, '0.3')
     expect(form.get('[data-testid=key-resale-help]').text()).toBe(
       '对方看到的金额 = 标准价 × 模型倍率 × 转卖价。对方只看到这个金额，看不到你的余额和你的成交价。你们之间的收款我们不参与。结束转交请停用这个 Key。'

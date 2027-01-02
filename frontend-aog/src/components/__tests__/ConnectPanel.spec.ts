@@ -11,6 +11,7 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 import ConnectPanel from '../ConnectPanel.vue'
+import { resetAutoInstallCodeClaims } from '@/lib/connect'
 import { useAppStore } from '@/stores/app'
 import type { SupportedPlatform } from '@/lib/platforms'
 
@@ -55,6 +56,7 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   api.installCode.mockReset()
+  resetAutoInstallCodeClaims()
   i18n.global.locale.value = 'zh'
 })
 
@@ -93,18 +95,20 @@ describe('ConnectPanel', () => {
     expect(w.text()).not.toContain('ANTHROPIC_')
   })
 
-  it('renders platform-specific heading, flags, launch instructions and coexistence note', async () => {
-    const cases: Array<{ platform: SupportedPlatform; heading: string; unixFlag: string; psFlag: string; after: string }> = [
-      { platform: 'openai', heading: '用 AITP 一键接入 Codex', unixFlag: '--codex-only', psFlag: '-CodexOnly', after: 'codex 或 aitp codex' },
-      { platform: 'antigravity', heading: '用 AITP 一键接入 Antigravity', unixFlag: '--antigravity-only', psFlag: '-AntigravityOnly', after: 'agy 或 aitp agy' },
-      { platform: 'grok', heading: '用 AITP 一键接入 Grok', unixFlag: '--grok-only', psFlag: '-GrokOnly', after: 'legacy-stable / unified' }
+  it('renders platform-specific tool name, flags, launch instructions and compact footnote', async () => {
+    const cases: Array<{ platform: SupportedPlatform; tool: string; unixFlag: string; psFlag: string; after: string }> = [
+      { platform: 'openai', tool: 'Codex', unixFlag: '--codex-only', psFlag: '-CodexOnly', after: 'codex 或 aitp codex' },
+      { platform: 'antigravity', tool: 'Antigravity', unixFlag: '--antigravity-only', psFlag: '-AntigravityOnly', after: 'agy 或 aitp agy' },
+      { platform: 'grok', tool: 'Grok', unixFlag: '--grok-only', psFlag: '-GrokOnly', after: 'grok 或 aitp grok（也支持 VS Code 插件）' }
     ]
     for (const c of cases) {
       const w = mountPanel({ codes: false, platform: c.platform })
-      expect(w.get('h3').text()).toBe(c.heading)
+      expect(w.find('h3').exists()).toBe(false)
+      expect(w.get('[data-testid=connect-tool-name]').text()).toBe(c.tool)
       expect(w.get('[data-testid=connect-install] pre').text()).toContain(c.unixFlag)
       expect(w.get('[data-testid=connect-after-install]').text()).toContain(c.after)
-      expect(w.get('[data-testid=connect-coexist]').text()).toContain('aitp ui')
+      expect(w.get('[data-testid=connect-hint]').text()).toContain('aitp ui')
+      expect(w.text()).not.toContain('legacy-stable')
       await pickShell(w, 'Windows')
       expect(w.get('[data-testid=connect-install] pre').text()).toContain(c.psFlag)
       w.unmount()
@@ -115,7 +119,6 @@ describe('ConnectPanel', () => {
     const pending = deferred<InstallCodeResponse>()
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB')).mockReturnValueOnce(pending.promise)
     const w = mountPanel({ codes: true, platform: 'anthropic' })
-    await w.get('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
@@ -146,7 +149,7 @@ describe('ConnectPanel install codes', () => {
     expect(api.installCode).not.toHaveBeenCalled()
   })
 
-  it('switch on: generates a short command per system and never shows the key-bearing command', async () => {
+  it('switch on: auto-generates the first short command per system and never shows the key-bearing command', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
     expect(w.find('[data-testid=connect-install]').exists()).toBe(false)
@@ -155,15 +158,12 @@ describe('ConnectPanel install codes', () => {
     expect(w.findAll('[role=tab]').map((t) => t.text())).toEqual(['macOS / Linux', 'Windows'])
     expect(w.find('[data-testid=connect-manual]').exists()).toBe(false)
 
-    const button = w.find('[data-testid=connect-code-generate]')
-    expect(button.text()).toBe('生成安装命令')
-    await button.trigger('click')
     await flushPromises()
     expect(api.installCode).toHaveBeenCalledWith(5, 'unix')
     expect(shortCommand(w).text()).toBe(`curl -fsSL -X POST ${origin()}/i/Q7M2K9XW4TRB | bash`)
     expect(shortCommand(w).text()).not.toContain(KEY)
-    // One explanation around the command: the lead says once, 10 minutes and no key inside.
-    expect(w.get('[data-testid=connect-code-lead]').text()).toBe('命令只能用一次，10 分钟内有效，里面不含 Key。')
+    // Compact footnote combines expiry/one-time/no-key, coexistence, uninstall and source link.
+    expect(w.get('[data-testid=connect-hint]').text()).toContain('单次有效，10 分钟后失效，不含 Key')
     // A first command replaced nothing: no "earlier commands" line yet.
     expect(w.find('[data-testid=connect-code-older]').exists()).toBe(false)
     expect(w.find('[data-testid=connect-code-expiry]').text()).toMatch(/^有效至 \d{2}:\d{2}$/)
@@ -177,20 +177,19 @@ describe('ConnectPanel install codes', () => {
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
 
-    // Windows runs another script: the unix result is hidden until generated for it.
-    await pickShell(w, 'Windows')
-    expect(shortCommand(w).exists()).toBe(false)
+    // Windows runs another script: switching tabs auto-generates its first command once.
     api.installCode.mockResolvedValueOnce(reply('0123456789AB'))
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    await pickShell(w, 'Windows')
     await flushPromises()
     expect(api.installCode).toHaveBeenLastCalledWith(5, 'powershell')
     // One line for both CMD and PowerShell.
     expect(shortCommand(w).text()).toBe(`powershell -c "irm ${origin()}/i/0123456789AB -Method Post | iex"`)
     expect(api.installCode).toHaveBeenCalledTimes(4)
 
-    // Back on macOS / Linux, its own code is still bound there.
+    // Back on macOS / Linux, its own code is still bound there without another request.
     await pickShell(w, 'macOS / Linux')
     expect(shortCommand(w).text()).toBe(`curl -fsSL -X POST ${origin()}/i/Q7M2K9XW4TRB | bash`)
+    expect(api.installCode).toHaveBeenCalledTimes(4)
   })
 
   it('a late response never overwrites the current selection', async () => {
@@ -199,9 +198,7 @@ describe('ConnectPanel install codes', () => {
     api.installCode.mockReturnValueOnce(unix.promise).mockReturnValueOnce(ps.promise)
     const w = mountPanel({ codes: true })
 
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await pickShell(w, 'Windows')
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     ps.resolve(reply('PPPPPPPPPPPP'))
     await flushPromises()
     unix.resolve(reply('VVVVVVVVVVVV'))
@@ -226,27 +223,29 @@ describe('ConnectPanel install codes', () => {
   })
 
   it('switching to another key hides the result and drops in-flight responses', async () => {
-    const pending = deferred<InstallCodeResponse>()
-    api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB')).mockReturnValueOnce(pending.promise)
+    const pendingOld = deferred<InstallCodeResponse>()
+    const pendingNew = deferred<InstallCodeResponse>()
+    api.installCode
+      .mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
+      .mockReturnValueOnce(pendingOld.promise)
+      .mockReturnValueOnce(pendingNew.promise)
     const w = mountPanel({ codes: true, keyId: 5 })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     await w.setProps({ apiKeyId: 6, apiKey: 'sk-other' })
     expect(shortCommand(w).exists()).toBe(false)
-    pending.resolve(reply('XYWZXYWZXYWZ'))
+    pendingOld.resolve(reply('XYWZXYWZXYWZ'))
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(false)
-    expect(w.find('[data-testid=connect-code-generate]').text()).toBe('生成安装命令')
+    expect(w.text()).not.toContain('XYWZXYWZXYWZ')
   })
 
   it('hides an expired command', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] })
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
@@ -261,7 +260,6 @@ describe('ConnectPanel install codes', () => {
     // A client clock running ahead makes the server time look past: still shown.
     api.installCode.mockResolvedValueOnce({ code: 'Q7M2K9XW4TRB', expires_at: new Date(Date.now() - 60_000).toISOString() })
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
@@ -276,7 +274,6 @@ describe('ConnectPanel install codes', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date', 'performance'] })
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
@@ -292,8 +289,7 @@ describe('ConnectPanel install codes', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
     const pending = deferred<InstallCodeResponse>()
     api.installCode.mockReturnValueOnce(pending.promise)
-    const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click') // request starts: deadline = now + 10 min
+    const w = mountPanel({ codes: true }) // auto-request starts: deadline = now + 10 min
     // The response comes 1234 ms later, so the 5 s ticker never fires exactly at the deadline.
     vi.advanceTimersByTime(1234)
     pending.resolve(reply('Q7M2K9XW4TRB'))
@@ -313,7 +309,6 @@ describe('ConnectPanel install codes', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
     expect(vi.getTimerCount()).toBe(2) // 5 s ticker + deadline timer
@@ -329,9 +324,8 @@ describe('ConnectPanel install codes', () => {
     try {
       api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
       const w = mountPanel({ codes: true })
-      await w.find('[data-testid=connect-code-generate]').trigger('click')
       await flushPromises()
-      const copy = () => w.find('[data-testid=connect-code-command] button')
+      const copy = () => w.find('[data-testid=connect-code-copy]')
 
       await copy().trigger('click')
       await flushPromises()
@@ -355,7 +349,6 @@ describe('ConnectPanel install codes', () => {
     api.installCode.mockReturnValueOnce(pending.promise)
     const intervals = vi.spyOn(window, 'setInterval')
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     w.unmount()
     pending.resolve(reply('Q7M2K9XW4TRB'))
     await flushPromises()
@@ -366,13 +359,11 @@ describe('ConnectPanel install codes', () => {
   it('never shows a code it does not recognize', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
 
     api.installCode.mockResolvedValueOnce({ code: "abc'; rm -rf ~", expires_at: inTenMinutes() })
     await pickShell(w, 'Windows')
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(false)
     expect(w.find('[data-testid=connect-code-error]').exists()).toBe(true)
@@ -388,9 +379,9 @@ describe('ConnectPanel install codes', () => {
       [undefined, '生成失败']
     ]
     for (const [reason, text] of cases) {
+      resetAutoInstallCodeClaims()
       api.installCode.mockRejectedValueOnce({ status: 400, reason, message: 'network' })
       const w = mountPanel({ codes: true })
-      await w.find('[data-testid=connect-code-generate]').trigger('click')
       await flushPromises()
       expect(w.find('[data-testid=connect-code-error]').text()).toContain(text)
       expect(w.find('[data-testid=connect-full]').exists()).toBe(false)
@@ -399,9 +390,9 @@ describe('ConnectPanel install codes', () => {
     }
 
     // A failed regenerate keeps the previous, still valid command.
+    resetAutoInstallCodeClaims()
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB')).mockRejectedValueOnce({ status: 429, reason: 'AITP_INSTALL_CODE_RATE_LIMITED', message: 'x' })
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
@@ -420,9 +411,8 @@ describe('ConnectPanel install codes', () => {
 
 describe('ConnectPanel install-code errors', () => {
   it('a rate limit adds the Retry-After wait; a 5xx with a reason is generic', async () => {
-    const w = mountPanel({ codes: true })
     api.installCode.mockRejectedValueOnce({ status: 429, reason: 'AITP_INSTALL_CODE_RATE_LIMITED', message: 'x', retryAfter: 120 })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
+    const w = mountPanel({ codes: true })
     await flushPromises()
     expect(w.get('[data-testid=connect-code-error]').text()).toBe('生成太频繁。2 分钟后可以再试。')
     api.installCode.mockRejectedValueOnce({ status: 503, reason: 'AITP_INSTALL_CODE_DISABLED', message: 'x' })
@@ -449,7 +439,6 @@ describe('ConnectPanel for an expired key', () => {
   it('a key that expires while open hides a generated command', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ codes: true })
-    await w.find('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(shortCommand(w).exists()).toBe(true)
     await w.setProps({ keyExpired: true })

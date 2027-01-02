@@ -66,7 +66,7 @@ describe('KeysView key form defaults', () => {
   it('creates with the plan maximum as the 最高价 without typing', async () => {
     const w = await mountKeys()
     const form = await openCreate(w)
-    expect(form.get('[data-testid=key-cap-default-note]').exists()).toBe(true)
+    expect(form.find('[data-testid=key-cap-default-note]').exists()).toBe(false)
     await form.trigger('submit')
     await flushPromises()
     expect(api.create.mock.calls[0][0]).toStrictEqual({ name: '我的 Key', group_id: 12, market_max_rate: '0.3' })

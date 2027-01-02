@@ -14,7 +14,7 @@
  * resale key can only change its multiple. The submitted value is a snapshot: `resale_rate` is the multiple to
  * send, or null to send nothing (a normal key, or an unchanged multiple).
  */
-import { computed, reactive, ref, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useId, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, Group } from '@/types'
@@ -109,15 +109,57 @@ const planSections = computed<PlanSection[]>(() => {
   }))
 })
 
-/** Group plans under platform section headers only when offered groups span 2+ distinct platforms. */
+/** Group plans under platform segmented control only when offered groups span 2+ distinct platforms. */
 const multiPlatformPlans = computed(() => planSections.value.length > 1)
 const firstListedGroupId = computed(() => (multiPlatformPlans.value ? planSections.value[0]?.groups[0]?.id : props.groups[0]?.id) ?? null)
 
+const PLATFORM_DEFAULT_KEY_NAME: Record<SupportedPlatform, string> = {
+  anthropic: 'Claude Key',
+  openai: 'Codex Key',
+  antigravity: 'Antigravity Key',
+  grok: 'Grok Key'
+}
+
 const k = props.initial
 const uid = useId()
+const nameInput = ref<HTMLInputElement | null>(null)
+const nameTouched = ref(false)
+
+function platformForGroup(groupId: number | null): SupportedPlatform | null {
+  if (groupId == null) return null
+  const listed = props.groups.find((g) => g.id === groupId)
+  if (listed && isSupportedPlatform(listed.platform)) return listed.platform
+  if (k?.group && k.group.id === groupId && isSupportedPlatform(k.group.platform)) return k.group.platform
+  return null
+}
+
+const selectedPlatform = ref<SupportedPlatform | null>(
+  platformForGroup(k?.group_id ?? firstListedGroupId.value) ?? planSections.value[0]?.platform ?? null
+)
+
+const activePlatform = computed<SupportedPlatform | null>(() => {
+  const secs = planSections.value
+  if (!secs.length) return null
+  if (selectedPlatform.value && secs.some((s) => s.platform === selectedPlatform.value)) return selectedPlatform.value
+  const currentPlat = platformForGroup(form.group_id)
+  if (currentPlat && secs.some((s) => s.platform === currentPlat)) return currentPlat
+  return secs[0].platform
+})
+
+const visibleGroups = computed<Group[]>(() => {
+  if (!multiPlatformPlans.value) return props.groups
+  return planSections.value.find((s) => s.platform === activePlatform.value)?.groups ?? []
+})
+
+function defaultKeyName(): string {
+  const plat = selectedPlatform.value ?? planSections.value[0]?.platform ?? null
+  if (multiPlatformPlans.value && plat) return PLATFORM_DEFAULT_KEY_NAME[plat]
+  return t('keys.defaultName')
+}
+
 const form = reactive<KeyFormValue>({
   // A new key starts with a usable name, so creating one needs no typing.
-  name: k ? (k.name ?? '') : t('keys.defaultName'),
+  name: k ? (k.name ?? '') : defaultKeyName(),
   group_id: k?.group_id ?? firstListedGroupId.value,
   quota: k?.quota ? k.quota : null,
   expires_in_days: null,
@@ -129,6 +171,42 @@ const form = reactive<KeyFormValue>({
   ip_blacklist: (k?.ip_blacklist ?? []).join('\n'),
   market_max_rate: null,
   resale_rate: null
+})
+
+watch(planSections, (secs) => {
+  if (!secs.length) {
+    selectedPlatform.value = null
+    return
+  }
+  if (selectedPlatform.value && secs.some((s) => s.platform === selectedPlatform.value)) return
+  const currentPlat = platformForGroup(form.group_id)
+  selectedPlatform.value = currentPlat && secs.some((s) => s.platform === currentPlat) ? currentPlat : secs[0].platform
+})
+
+watch(
+  () => [multiPlatformPlans.value, activePlatform.value] as const,
+  ([multi, plat]) => {
+    if (k || nameTouched.value) return
+    form.name = multi && plat ? PLATFORM_DEFAULT_KEY_NAME[plat] : t('keys.defaultName')
+  }
+)
+
+function selectPlatform(platform: SupportedPlatform): void {
+  selectedPlatform.value = platform
+  const sec = planSections.value.find((s) => s.platform === platform)
+  if (!sec) return
+  if (!sec.groups.some((g) => g.id === form.group_id)) {
+    form.group_id = sec.groups[0]?.id ?? null
+  }
+}
+
+onMounted(() => {
+  void nextTick(() => {
+    const el = nameInput.value
+    if (!el || !el.isConnected) return
+    el.focus()
+    if (!k) el.select()
+  })
 })
 /** The concurrency a key gets when none is sent (the placeholder says so). */
 const DEFAULT_CONCURRENCY = 5
@@ -282,8 +360,46 @@ const capAboveMax = computed(() => {
   const hi = rateUnits(r?.max)
   return v !== null && hi !== null && v > hi
 })
-/** The default still applies: a new key, the field not edited and equal to the plan maximum. */
-const capIsDefault = computed(() => !k && !capEdited.value && askGroup.value && !!askRange.value && samePrice(capValue.value, askRange.value.max))
+
+interface CapPreset {
+  id: 'min' | 'mid' | 'max'
+  value: string
+  label: string
+}
+
+function unitsToNormalized(u: number): string {
+  const int = Math.floor(u / 10_000)
+  const frac = String(u % 10_000).padStart(4, '0').replace(/0+$/, '')
+  return frac ? `${int}.${frac}` : String(int)
+}
+
+/** Up to 3 quick presets (min / mid / max) derived from the current ask range; hidden when min === max. */
+const capPresets = computed<CapPreset[]>(() => {
+  const r = askRange.value
+  if (!r) return []
+  const minU = rateUnits(r.min)
+  const maxU = rateUnits(r.max)
+  const stepU = rateUnits(r.step)
+  if (minU === null || maxU === null || minU >= maxU) return []
+  const out: CapPreset[] = []
+  const push = (id: CapPreset['id'], u: number) => {
+    const value = unitsToNormalized(u)
+    const pct = listPercent(value)
+    if (!pct) return
+    out.push({ id, value, label: t(`keys.market.capPreset_${id}`, { pct }) })
+  }
+  push('min', minU)
+  const rawMid = Math.round((minU + maxU) / 2)
+  const snappedMid = stepU && stepU > 0 ? minU + Math.round((rawMid - minU) / stepU) * stepU : rawMid
+  if (snappedMid > minU && snappedMid < maxU) push('mid', snappedMid)
+  push('max', maxU)
+  return out
+})
+
+function applyCapPreset(value: string): void {
+  capInput.value = value
+  capEdited.value = true
+}
 
 /*
  * What this 最高价 finds right now, from the public status page's price ladder (the same anonymous read for
@@ -484,73 +600,66 @@ function submit(): void {
     <label class="block max-w-md">
       <span class="label">{{ t('keys.name') }}</span>
       <input
+        ref="nameInput"
         v-model="form.name"
         class="field mt-1"
         required
-        autofocus
         :placeholder="t('keys.namePlaceholder')"
         :aria-invalid="nameError ? 'true' : undefined"
         :aria-describedby="nameError ? `${uid}-name-error` : undefined"
         data-testid="key-name"
+        @input="nameTouched = true"
       />
       <span v-if="nameError" :id="`${uid}-name-error`" class="mt-1 block text-xs text-seal" role="alert" data-testid="key-name-error">{{ nameError }}</span>
     </label>
 
     <fieldset data-testid="key-plan">
       <legend class="label">{{ t('keys.group') }}</legend>
-      <div class="mt-1 border-y border-rule">
+      <div
+        v-if="multiPlatformPlans"
+        role="group"
+        :aria-label="t('keys.platform')"
+        class="mt-1.5 inline-flex flex-wrap rounded border border-field-line p-0.5"
+        data-testid="key-plan-platforms"
+      >
+        <button
+          v-for="sec in planSections"
+          :key="sec.platform"
+          type="button"
+          class="touch-target h-8 rounded-[3px] px-3 text-sm transition-colors duration-150"
+          :class="activePlatform === sec.platform ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+          :aria-pressed="activePlatform === sec.platform"
+          :data-testid="`key-plan-platform-${sec.platform}`"
+          @click="selectPlatform(sec.platform)"
+        >
+          {{ sec.label }}
+        </button>
+      </div>
+      <div class="mt-1.5 border-y border-rule">
         <label v-if="currentOther" class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0" data-testid="key-plan-option">
           <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="currentOther.id" class="translate-y-0.5" />
           <span class="text-sm font-medium">{{ currentOther.name }}</span>
           <span v-if="currentOtherRates" class="basis-full text-xs text-ink-2 sm:pl-[1.5625rem]" data-testid="key-plan-model-rate">{{ currentOtherRates }}</span>
         </label>
-        <template v-if="multiPlatformPlans">
-          <div v-for="sec in planSections" :key="sec.platform" :data-testid="`key-plan-section-${sec.platform}`" class="border-b border-rule last:border-b-0">
-            <div class="border-b border-rule-soft bg-shell px-2 py-1.5 text-xs font-medium text-ink-2" :data-testid="`key-plan-section-header-${sec.platform}`">
-              {{ sec.label }}
-            </div>
-            <label
-              v-for="g in sec.groups"
-              :key="g.id"
-              class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
-              data-testid="key-plan-option"
-            >
-              <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
-              <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
-              <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
-              <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
-                <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
-                <template v-if="planModelParts(g).length">
-                  ·
-                  <span class="num" data-testid="key-plan-model-rate"
-                    ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
-                  >
-                </template>
-              </span>
-            </label>
-          </div>
-        </template>
-        <template v-else>
-          <label
-            v-for="g in groups"
-            :key="g.id"
-            class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
-            data-testid="key-plan-option"
-          >
-            <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
-            <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
-            <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
-            <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
-              <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
-              <template v-if="planModelParts(g).length">
-                ·
-                <span class="num" data-testid="key-plan-model-rate"
-                  ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
-                >
-              </template>
-            </span>
-          </label>
-        </template>
+        <label
+          v-for="g in visibleGroups"
+          :key="g.id"
+          class="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-rule-soft px-1 py-2.5 last:border-b-0"
+          data-testid="key-plan-option"
+        >
+          <input v-model="form.group_id" type="radio" :name="`${uid}-plan`" :value="g.id" class="translate-y-0.5" />
+          <span class="text-sm font-medium">{{ groupLabel(g, t) }}</span>
+          <!-- Under the name on phones (all plans alike), beside it from sm up; the worked example never breaks inside. -->
+          <span class="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto">
+            <span data-testid="key-plan-price">{{ planPrice(g) }}</span>
+            <template v-if="planModelParts(g).length">
+              ·
+              <span class="num" data-testid="key-plan-model-rate"
+                ><template v-for="(p, i) in planModelParts(g)" :key="i">{{ i ? ' · ' : '' }}{{ p.line }}<span v-if="p.example" class="whitespace-nowrap">{{ p.example }}</span></template></span
+              >
+            </template>
+          </span>
+        </label>
       </div>
       <!-- A pre-discount example for owner-priced plans only: the final charge (user / account discounts) is in the usage detail. -->
       <p v-if="askGroup && anyModelRates" class="mt-1.5 max-w-2xl text-xs text-ink-3" data-testid="key-model-rate-help">{{ t('keys.modelRateHelp') }}</p>
@@ -560,7 +669,7 @@ function submit(): void {
     <div v-if="askGroup" data-testid="key-cap">
       <label class="block">
         <span class="label">{{ t('keys.market.capLabel') }} <span class="text-seal">*</span></span>
-        <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
           <input
             v-model="capInput"
             class="field num w-32"
@@ -576,14 +685,28 @@ function submit(): void {
             @input="capEdited = true"
           />
           <span class="text-sm text-ink-2">{{ t('keys.market.capUnit') }}</span>
-          <span v-if="capPercent" class="num text-sm text-ink-3" data-testid="key-cap-percent">{{ t('keys.market.capPercent', { pct: capPercent }) }}</span>
+          <span v-if="capPresets.length" role="group" :aria-label="t('keys.market.capPresets')" class="inline-flex flex-wrap items-center gap-1" data-testid="key-cap-presets">
+            <button
+              v-for="p in capPresets"
+              :key="p.id"
+              type="button"
+              class="touch-target num h-7 rounded border px-2 text-xs transition-colors duration-150"
+              :class="samePrice(capValue, p.value) ? 'border-blue bg-blue-wash text-blue' : 'border-rule bg-paper text-ink-2 hover:border-ink-3 hover:text-ink'"
+              :aria-pressed="samePrice(capValue, p.value)"
+              :data-testid="`key-cap-preset-${p.id}`"
+              @click="applyCapPreset(p.value)"
+            >
+              {{ p.label }}
+            </button>
+          </span>
         </span>
       </label>
-      <p :id="`${uid}-cap-hint`" class="mt-1.5 max-w-2xl text-xs text-ink-2">{{ t('keys.market.capHint') }}</p>
-      <p :id="`${uid}-cap-supply`" class="mt-1 max-w-2xl text-xs text-ink-2" data-testid="key-cap-supply">
-        <span class="block" data-testid="key-cap-supply-line">{{ capSupplyText }}</span>
-        <span class="block text-ink-3" data-testid="key-cap-supply-note">{{ t('status.ladder.note') }}</span>
+      <p :id="`${uid}-cap-supply`" class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-2" data-testid="key-cap-supply">
+        <span v-if="capPercent" class="num text-ink-3" data-testid="key-cap-percent">{{ t('keys.market.capPercent', { pct: capPercent }) }}</span>
+        <span v-if="capPercent" class="text-ink-3" aria-hidden="true">·</span>
+        <span data-testid="key-cap-supply-line">{{ capSupplyText }}</span>
       </p>
+      <p :id="`${uid}-cap-hint`" class="mt-1 max-w-2xl text-xs text-ink-3">{{ t('keys.market.capHint') }}</p>
       <p v-if="capError" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-cap-error">{{ capError }}</p>
       <p v-else-if="error?.field === 'cap'" :id="`${uid}-cap-error`" class="mt-1 text-xs text-seal" role="alert" data-testid="key-server-error">{{ error.text }}</p>
       <p v-if="capAboveMax && askRange" :id="`${uid}-cap-above`" class="mt-1 max-w-2xl text-xs text-warn" data-testid="key-cap-above-max">
@@ -603,9 +726,6 @@ function submit(): void {
       >
         <Icon name="chevronRight" :size="14" class="transition-transform duration-150" :class="limitsShown && 'rotate-90'" />{{ t('keys.moreLimits') }}
       </button>
-      <p v-if="!limitsShown" class="mt-0.5 text-xs text-ink-3">
-        {{ initial ? t('keys.moreLimitsHintEdit') : resaleOffered ? t('keys.moreLimitsHintResale') : t('keys.moreLimitsHint') }}
-      </p>
       <!-- A new key while resale is held (e.g. reopened after a cancel): the choice is missing, so say why, outside the fold. -->
       <p v-if="!initial && resaleHold && !resaleBlocked" class="mt-1 max-w-2xl text-xs text-ink-2" data-testid="key-resale-hold">
         {{ resaleHold === 'checking' ? t('keys.resale.holdChecking') : t('keys.resale.holdFailed') }}
@@ -722,7 +842,6 @@ function submit(): void {
       {{ ratesBlock === 'failed' ? t('keys.ratesFailed') : t('keys.ratesLoading') }}
       <button v-if="ratesBlock === 'failed'" type="button" class="btn btn-quiet btn-sm" data-testid="key-rates-retry" @click="emit('retry-rates')">{{ t('common.retry') }}</button>
     </p>
-    <p v-if="capIsDefault" class="max-w-2xl text-xs text-ink-2" data-testid="key-cap-default-note">{{ t('keys.market.capDefaultNote') }}</p>
     <div class="flex gap-2 pt-1">
       <!-- busy is page-wide (another row may be saving): the button says so instead of going grey without a word. -->
       <button type="submit" class="btn btn-primary" :disabled="busy || !valid">{{ busy ? t('keys.busySaving') : initial ? t('common.save') : t('keys.create') }}</button>

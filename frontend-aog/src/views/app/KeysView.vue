@@ -15,7 +15,7 @@ import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { askPercent, capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText } from '@/lib/market'
-import { allowedGroups, isAllowedPlatform, PLATFORM_META, type SupportedPlatform } from '@/lib/platforms'
+import { allowedGroups, isAllowedPlatform, isSupportedPlatform, PLATFORM_META, PLATFORM_ORDER, type SupportedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
 import { KEY_NAME_MAX } from '@/lib/textLength'
@@ -44,12 +44,21 @@ const loading = ref(true)
 const failed = ref(false)
 const creating = ref(route.query.new === '1')
 const editing = ref<number | null>(null)
+/** Snapshot of the row currently being edited so clearing a cross-page filter never unmounts unsaved edits. */
+const editingKey = ref<ApiKey | null>(null)
 /**
  * Bumped on every open / close of an edit form (sync): a save answer only closes or annotates the form it came
  * from. Save A, then open B (or close and reopen A): A's late answer leaves the newer form alone.
  */
 let editSession = 0
-watch(editing, () => editSession++, { flush: 'sync' })
+watch(
+  editing,
+  (id) => {
+    editSession++
+    if (id === null) editingKey.value = null
+  },
+  { flush: 'sync' }
+)
 const connecting = ref<number | null>(null)
 const revealed = ref<Set<number>>(new Set())
 const busy = ref(false)
@@ -85,6 +94,165 @@ function keyPlatform(k: ApiKey): SupportedPlatform | null {
 function keyPlatformBadge(k: ApiKey): string {
   const p = keyPlatform(k)
   return p ? PLATFORM_META[p].badge : ''
+}
+
+const distinctKeyPlatforms = computed<SupportedPlatform[]>(() =>
+  PLATFORM_ORDER.filter((p) => keys.value.some((k) => keyPlatform(k) === p))
+)
+const availablePlatformCount = computed(
+  () => new Set(groups.value.map((g) => g.platform).filter(isSupportedPlatform)).size
+)
+/** Show the plain-text platform prefix when multiple platforms exist or the key is on a non-default platform. */
+function showPlatformPrefix(k: ApiKey): boolean {
+  const p = keyPlatform(k)
+  if (!p) return false
+  return distinctKeyPlatforms.value.length >= 2 || availablePlatformCount.value >= 2 || p !== 'anthropic'
+}
+
+const FILTER_FETCH_PAGE_SIZE = 100
+const platformFilter = ref<'all' | SupportedPlatform>('all')
+const searchQuery = ref('')
+const hideInactive = ref(false)
+const filterPage = ref(1)
+const allKeysForFilter = ref<ApiKey[] | null>(null)
+const filterLoading = ref(false)
+const filterFailed = ref(false)
+let filterFetchSeq = 0
+
+function invalidateFilterCache(): void {
+  filterFetchSeq++
+  allKeysForFilter.value = null
+  filterLoading.value = false
+  filterFailed.value = false
+}
+
+const hasActiveFilters = computed(() => platformFilter.value !== 'all' || searchQuery.value.length > 0 || hideInactive.value)
+
+/**
+ * Platform options for the filter bar: when full-list cache is loaded, derive from all keys; when multiple
+ * pages exist and the cache is not loaded yet, union current-page platforms with offered group platforms so
+ * keys on later pages remain reachable.
+ */
+const filterPlatformOptions = computed<SupportedPlatform[]>(() => {
+  if (allKeysForFilter.value !== null) {
+    return PLATFORM_ORDER.filter((p) => allKeysForFilter.value!.some((k) => keyPlatform(k) === p))
+  }
+  if (pages.value > 1) {
+    return PLATFORM_ORDER.filter(
+      (p) => keys.value.some((k) => keyPlatform(k) === p) || groups.value.some((g) => g.platform === p)
+    )
+  }
+  return distinctKeyPlatforms.value
+})
+
+watch(filterPlatformOptions, (list) => {
+  if (!filterLoading.value && platformFilter.value !== 'all' && !list.includes(platformFilter.value)) {
+    platformFilter.value = 'all'
+  }
+})
+
+const showFilters = computed(
+  () =>
+    !loading.value &&
+    !failed.value &&
+    !listEmpty.value &&
+    (hasActiveFilters.value || filterPlatformOptions.value.length >= 2 || keys.value.length > 5 || total.value > 5)
+)
+
+const filterSourceKeys = computed(() => (hasActiveFilters.value && allKeysForFilter.value !== null ? allKeysForFilter.value : keys.value))
+
+const filteredKeys = computed(() => {
+  const source = filterSourceKeys.value
+  if (!hasActiveFilters.value) return source
+  const q = searchQuery.value.toLowerCase()
+  return source.filter((k) => {
+    // Keep the row currently being edited mounted so filter changes or expiry ticks never discard unsaved edits.
+    if (editing.value === k.id) return true
+    if (platformFilter.value !== 'all' && keyPlatform(k) !== platformFilter.value) return false
+    if (hideInactive.value && (k.status === 'inactive' || keyExpired(k))) return false
+    if (q && !(k.name ?? '').toLowerCase().includes(q)) return false
+    return true
+  })
+})
+
+const usingClientFilterPaging = computed(() => hasActiveFilters.value && (pages.value <= 1 || allKeysForFilter.value !== null))
+const displayTotal = computed(() => (usingClientFilterPaging.value ? filteredKeys.value.length : total.value))
+const displayPages = computed(() => (usingClientFilterPaging.value ? Math.max(1, Math.ceil(filteredKeys.value.length / PAGE_SIZE)) : pages.value))
+const displayPage = computed(() => (usingClientFilterPaging.value ? Math.min(filterPage.value, displayPages.value) : page.value))
+const displayKeys = computed(() => {
+  const base = usingClientFilterPaging.value
+    ? filteredKeys.value.slice((displayPage.value - 1) * PAGE_SIZE, displayPage.value * PAGE_SIZE)
+    : filteredKeys.value
+  if (editing.value != null && !base.some((k) => k.id === editing.value)) {
+    const edited = filteredKeys.value.find((k) => k.id === editing.value) ?? editingKey.value
+    if (edited) return [edited, ...base]
+  }
+  return base
+})
+
+watch([platformFilter, searchQuery, hideInactive], () => {
+  filterPage.value = 1
+})
+
+async function loadAllKeysForFilter(): Promise<void> {
+  const seq = ++filterFetchSeq
+  filterLoading.value = true
+  filterFailed.value = false
+  try {
+    const collected: ApiKey[] = []
+    const seen = new Set<number>()
+    let p = 1
+    let totalPages = 1
+    do {
+      const res = await keysApi.list(p, FILTER_FETCH_PAGE_SIZE)
+      if (seq !== filterFetchSeq || disposed) return
+      nowMs.value = serverNow()
+      for (const item of res.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        const w = localWrites.get(item.id)
+        if (w && w.seq >= listSeq) {
+          if (w.key) collected.push(w.key)
+        } else {
+          collected.push(item)
+        }
+      }
+      totalPages = res.pages || 1
+      if (!res.items.length) break
+      p++
+    } while (p <= totalPages)
+    if (seq !== filterFetchSeq || disposed) return
+    allKeysForFilter.value = collected
+    for (const k of collected) maxSeenId = Math.max(maxSeenId, k.id)
+    scheduleExpiryCheck()
+  } catch {
+    if (seq !== filterFetchSeq || disposed) return
+    filterFailed.value = true
+  } finally {
+    if (seq === filterFetchSeq) filterLoading.value = false
+  }
+}
+
+watch(
+  [hasActiveFilters, pages],
+  ([active, pageCount]) => {
+    if (!active) {
+      if (filterLoading.value) filterFetchSeq++
+      filterLoading.value = false
+      filterFailed.value = false
+      return
+    }
+    if (pageCount > 1 && allKeysForFilter.value === null && !filterLoading.value && !filterFailed.value) {
+      void loadAllKeysForFilter()
+    }
+  }
+)
+
+function resetFilters(): void {
+  platformFilter.value = 'all'
+  searchQuery.value = ''
+  hideInactive.value = false
+  filterPage.value = 1
 }
 
 /** Group rate, or the hosting fee for hosted groups (the key's group may omit the flag; the group list has it). */
@@ -333,6 +501,12 @@ async function loadKeys(p = page.value): Promise<void> {
     listReads--
   }
   if (seq !== listSeq) return // a newer page request superseded this one
+  // Deleting an item from another page (or concurrent deletion) can leave a non-first server page empty even
+  // while earlier pages still have keys; clamp back to the last valid page instead of showing an empty list.
+  if (list.items.length === 0 && (list.total || 0) > 0 && p > 1) {
+    const clamped = Math.max(1, Math.min(p - 1, list.pages || 1))
+    return loadKeys(clamped)
+  }
   nowMs.value = serverNow()
   keys.value = list.items.flatMap((k) => {
     const w = localWrites.get(k.id)
@@ -343,6 +517,12 @@ async function loadKeys(p = page.value): Promise<void> {
   pages.value = list.pages || 1
   total.value = list.total || 0
   for (const k of keys.value) maxSeenId = Math.max(maxSeenId, k.id)
+  invalidateFilterCache()
+  if (total.value === 0 && keys.value.length === 0 && hasActiveFilters.value) {
+    resetFilters()
+  } else if (hasActiveFilters.value && pages.value > 1) {
+    void loadAllKeysForFilter()
+  }
   settlePendingCreate()
   keepRevealed()
   scheduleExpiryCheck()
@@ -377,7 +557,7 @@ function scheduleExpiryCheck(): void {
   expiryTimer = undefined
   if (disposed) return
   let soonest = Infinity
-  for (const k of keys.value) {
+  for (const k of allKeysForFilter.value ?? keys.value) {
     const at = k.expires_at ? Date.parse(k.expires_at) : NaN
     if (Number.isNaN(at) || keyExpired(k)) continue
     soonest = Math.min(soonest, at)
@@ -445,9 +625,9 @@ async function refreshPending(): Promise<void> {
   }
 }
 
-/** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
+/** A shown full key stays shown only while its row is on the visible page (another page or a deleted key forgets it). */
 function keepRevealed(): void {
-  const listed = new Set(keys.value.map((k) => k.id))
+  const listed = new Set(displayKeys.value.map((k) => k.id))
   if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
@@ -471,6 +651,11 @@ onMounted(load)
 async function goPage(p: number): Promise<void> {
   editing.value = null
   connecting.value = null
+  if (usingClientFilterPaging.value) {
+    filterPage.value = p
+    keepRevealed()
+    return
+  }
   try {
     await loadKeys(p)
   } catch (e) {
@@ -517,6 +702,8 @@ async function create(v: KeyFormValue): Promise<void> {
       if (plansRead && round === loadRound) failed.value = false
     }
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
+    invalidateFilterCache()
+    if (hasActiveFilters.value) resetFilters()
     scheduleExpiryCheck()
     creating.value = false
     justCreated.value = key.id
@@ -568,6 +755,8 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     const updated = await keysApi.update(k.id, req)
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
+    invalidateFilterCache()
+    if (hasActiveFilters.value && pages.value > 1) void loadAllKeysForFilter()
     if (sameForm()) editing.value = null
     app.notify('ok', t('common.saved'))
   } catch (e) {
@@ -590,6 +779,8 @@ async function toggle(k: ApiKey): Promise<void> {
     const updated = await keysApi.update(k.id, { status, ip_whitelist: k.ip_whitelist ?? [], ip_blacklist: k.ip_blacklist ?? [] })
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
+    invalidateFilterCache()
+    if (hasActiveFilters.value && pages.value > 1) void loadAllKeysForFilter()
   } catch (e) {
     // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
     app.notify('error', saveError(e, t('common.saveFailed')))
@@ -607,9 +798,22 @@ async function confirmDelete(): Promise<void> {
   try {
     await keysApi.remove(k.id)
     noteWrite(k.id, null)
+    if (editing.value === k.id) editing.value = null
     keys.value = keys.value.filter((x) => x.id !== k.id)
+    // Keep any already-fetched full-list cache minus the deleted key until loadKeys succeeds so a refresh failure
+    // does not silently drop cross-page filter results.
+    if (allKeysForFilter.value !== null) {
+      allKeysForFilter.value = allKeysForFilter.value.filter((x) => x.id !== k.id)
+    }
     keepRevealed()
-    await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
+    const targetPage = keys.value.length || page.value === 1 ? page.value : page.value - 1
+    const refreshed = await loadKeys(targetPage).then(
+      () => true,
+      () => false
+    )
+    if (!refreshed && hasActiveFilters.value && pages.value > 1 && allKeysForFilter.value === null) {
+      filterFailed.value = true
+    }
     toDelete.value = null
     app.notify('ok', t('keys.deleted', { name: k.name }))
   } catch (e) {
@@ -660,7 +864,16 @@ function statusTags(k: ApiKey): Array<{ cls: string; text: string; id: string }>
 function openRow(kind: 'edit' | 'connect', id: number): void {
   editError.value = null
   if (kind === 'edit') {
-    editing.value = editing.value === id ? null : id
+    if (editing.value === id) {
+      editing.value = null
+    } else {
+      editingKey.value =
+        displayKeys.value.find((k) => k.id === id) ??
+        allKeysForFilter.value?.find((k) => k.id === id) ??
+        keys.value.find((k) => k.id === id) ??
+        null
+      editing.value = id
+    }
     connecting.value = null
   } else {
     connecting.value = connecting.value === id ? null : id
@@ -674,7 +887,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h1 id="keys-title" class="text-lg font-semibold tracking-tight">{{ t('keys.title') }}</h1>
-        <p class="mt-1 text-sm text-ink-2">{{ t('keys.lead') }}</p>
+        <p v-if="listEmpty" class="mt-1 text-sm text-ink-2">{{ t('keys.lead') }}</p>
       </div>
       <!-- An empty list has its own 新建 Key button below: one is enough. -->
       <button v-if="!creating && !listEmpty" type="button" class="btn btn-primary" :disabled="loading || !groups.length" @click="creating = true">
@@ -728,100 +941,154 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         </button>
       </div>
 
-      <ul v-else class="border-t border-rule-strong">
-        <li v-for="k in keys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
-          <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(9rem,1.2fr)_minmax(14rem,2fr)_minmax(9rem,1fr)_auto] md:items-center">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate font-medium">{{ k.name }}</span>
-                <span
-                  v-if="keyPlatformBadge(k)"
-                  class="inline-flex h-5 shrink-0 items-center rounded-[3px] border border-rule bg-shell px-1.5 text-2xs leading-none text-ink-2"
-                  :data-platform="keyPlatform(k)"
-                  data-testid="key-platform-badge"
-                >{{ keyPlatformBadge(k) }}</span>
-                <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
+      <template v-else>
+        <div v-if="showFilters" class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="keys-filters">
+          <div
+            v-if="filterPlatformOptions.length >= 2"
+            role="group"
+            :aria-label="t('keys.filterPlatform')"
+            class="inline-flex flex-wrap rounded border border-field-line p-0.5"
+            data-testid="keys-filter-platforms"
+          >
+            <button
+              type="button"
+              class="touch-target h-7 rounded-[3px] px-2.5 text-xs transition-colors duration-150"
+              :class="platformFilter === 'all' ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="platformFilter === 'all'"
+              data-testid="keys-filter-platform-all"
+              @click="platformFilter = 'all'"
+            >
+              {{ t('keys.filterAll') }}
+            </button>
+            <button
+              v-for="p in filterPlatformOptions"
+              :key="p"
+              type="button"
+              class="touch-target h-7 rounded-[3px] px-2.5 text-xs transition-colors duration-150"
+              :class="platformFilter === p ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="platformFilter === p"
+              :data-testid="`keys-filter-platform-${p}`"
+              @click="platformFilter = p"
+            >
+              {{ PLATFORM_META[p].badge }}
+            </button>
+          </div>
+          <input
+            v-model.trim="searchQuery"
+            type="search"
+            class="field h-8 w-44 text-xs"
+            :placeholder="t('keys.filterSearchPlaceholder')"
+            :aria-label="t('keys.filterSearchPlaceholder')"
+            data-testid="keys-filter-search"
+          />
+          <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+            <input v-model="hideInactive" type="checkbox" data-testid="keys-filter-hide-inactive" />
+            <span>{{ t('keys.filterHideInactive') }}</span>
+          </label>
+          <span v-if="filterLoading" class="text-xs text-ink-3" role="status" data-testid="keys-filter-loading">{{ t('keys.filterLoading') }}</span>
+          <span v-else-if="filterFailed" class="text-xs text-seal" role="alert" data-testid="keys-filter-failed">
+            {{ t('keys.filterLoadFailed') }}
+            <button type="button" class="btn btn-quiet btn-sm" data-testid="keys-filter-retry" @click="loadAllKeysForFilter">{{ t('common.retry') }}</button>
+          </span>
+        </div>
+
+        <div v-if="hasActiveFilters && !filterLoading && !filteredKeys.length" class="border-y border-rule py-8 text-center text-sm text-ink-2" data-testid="keys-filter-empty">
+          <span>{{ t('keys.filterEmpty') }}</span>
+          <button type="button" class="btn btn-quiet btn-sm ml-1" data-testid="keys-filter-reset" @click="resetFilters">{{ t('keys.filterReset') }}</button>
+        </div>
+
+        <ul v-else-if="displayKeys.length" class="border-t border-rule-strong">
+          <li v-for="k in displayKeys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
+            <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_minmax(11rem,auto)_auto] md:items-center">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate font-medium">{{ k.name }}</span>
+                  <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
+                </div>
+                <div class="mt-0.5 text-xs text-ink-3">
+                  <template v-if="showPlatformPrefix(k)">
+                    <span class="font-medium text-ink-2" :data-platform="keyPlatform(k)" data-testid="key-platform-badge">{{ keyPlatformBadge(k) }}</span>
+                    <template v-if="k.group_id != null"> · </template>
+                  </template>
+                  <span data-testid="key-group-name">{{ k.group_id == null ? '—' : keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
+                  <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
+                  <template v-if="keySupported(k) && keyOnAsk(k)">
+                    · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
+                  </template>
+                  <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
+                  <template v-if="isResaleKey(k)"> · <span data-testid="key-resale-meta">{{ t('keys.resale.rowMeta', { rate: resaleRateText(k.resale_rate) }) }}</span></template>
+                </div>
+                <div class="mt-1 min-w-0">
+                  <code v-if="!revealed.has(k.id)" class="block min-w-0 truncate font-mono text-xs text-ink-3" data-testid="key-masked">{{ maskKey(k.key) }}</code>
+                  <template v-else>
+                    <code class="block min-w-0 break-all font-mono text-xs text-ink" data-testid="key-full">{{ k.key }}</code>
+                    <i18n-t keypath="keyMenu.fullKeyNote" tag="p" scope="global" class="mt-1 text-xs text-ink-3" data-testid="key-full-note">
+                      <template #lookup><RouterLink to="/key-usage">{{ t('keyMenu.lookup') }}</RouterLink></template>
+                      <template #connect>{{ t('keys.connect') }}</template>
+                    </i18n-t>
+                  </template>
+                </div>
+                <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
+                  {{ t('keys.allShared', { n: allShared }) }} ·
+                  <RouterLink :to="{ path: '/hosted', query: { tab: 'accounts' } }" data-testid="key-all-shared-link">{{ t('keys.viewAccounts') }}</RouterLink>
+                </p>
               </div>
-              <div class="mt-0.5 text-xs text-ink-3">
-                <span data-testid="key-group-name">{{ k.group_id == null ? '—' : keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
-                <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
-                <template v-if="keySupported(k) && keyOnAsk(k)">
-                  · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
-                </template>
-                <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
-                <template v-if="isResaleKey(k)"> · <span data-testid="key-resale-meta">{{ t('keys.resale.rowMeta', { rate: resaleRateText(k.resale_rate) }) }}</span></template>
+
+              <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
+                <div class="flex gap-1.5">
+                  <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
+                  <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
+                </div>
+                <div class="flex gap-1.5">
+                  <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>
+                  <dd class="num">{{ k.last_used_at ? shortTime(k.last_used_at, intlLocale()) : t('keys.never') }}</dd>
+                </div>
+                <div v-if="k.expires_at" class="flex gap-1.5">
+                  <dt class="text-ink-3">{{ t('keys.expires') }}</dt>
+                  <dd class="num">{{ dateOnly(k.expires_at, intlLocale()) }}</dd>
+                </div>
+              </dl>
+
+              <div class="flex flex-wrap items-center gap-1 md:justify-end">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="connectPrimary(k) ? 'btn-primary' : 'btn-line'"
+                  :aria-expanded="connecting === k.id"
+                  :disabled="!!connectOff(k) && connecting !== k.id"
+                  :title="connectOff(k) || undefined"
+                  :aria-describedby="connectOff(k) ? `key-connect-off-${k.id}` : undefined"
+                  :data-testid="`key-connect-${k.id}`"
+                  @click="openRow('connect', k.id)"
+                >
+                  {{ t('keys.connect') }}
+                  <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
+                </button>
+                <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
+                <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
+                <p v-if="connectOff(k)" :id="`key-connect-off-${k.id}`" class="w-0 min-w-full text-xs text-ink-3 md:text-right" :data-testid="`key-connect-off-${k.id}`">{{ connectOff(k) }}</p>
               </div>
-              <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
-                {{ t('keys.allShared', { n: allShared }) }} ·
-                <RouterLink :to="{ path: '/hosted', query: { tab: 'accounts' } }" data-testid="key-all-shared-link">{{ t('keys.viewAccounts') }}</RouterLink>
-              </p>
             </div>
 
-            <div class="min-w-0">
-              <code v-if="!revealed.has(k.id)" class="block min-w-0 truncate font-mono text-xs text-ink-2" data-testid="key-masked">{{ maskKey(k.key) }}</code>
-              <template v-else>
-                <code class="block min-w-0 break-all font-mono text-xs text-ink" data-testid="key-full">{{ k.key }}</code>
-                <i18n-t keypath="keyMenu.fullKeyNote" tag="p" scope="global" class="mt-1 text-xs text-ink-3" data-testid="key-full-note">
-                  <template #lookup><RouterLink to="/key-usage">{{ t('keyMenu.lookup') }}</RouterLink></template>
-                  <template #connect>{{ t('keys.connect') }}</template>
-                </i18n-t>
-              </template>
+            <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
+              <ConnectPanel
+                :api-key="k.key"
+                :api-key-id="k.id"
+                :platform="keyPlatform(k)"
+                :supported="keySupported(k)"
+                :key-expired="keyExpired(k)"
+                :key-disabled="k.status === 'inactive'"
+                :just-created="justCreated === k.id"
+                :spends-wallet="keyUsesWallet(k)"
+              />
             </div>
-
-            <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
-              <div class="flex gap-1.5">
-                <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
-                <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
-              </div>
-              <div class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>
-                <dd class="num">{{ k.last_used_at ? shortTime(k.last_used_at, intlLocale()) : t('keys.never') }}</dd>
-              </div>
-              <div v-if="k.expires_at" class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.expires') }}</dt>
-                <dd class="num">{{ dateOnly(k.expires_at, intlLocale()) }}</dd>
-              </div>
-            </dl>
-
-            <div class="flex flex-wrap items-center gap-1 md:justify-end">
-              <button
-                type="button"
-                class="btn btn-sm"
-                :class="connectPrimary(k) ? 'btn-primary' : 'btn-line'"
-                :aria-expanded="connecting === k.id"
-                :disabled="!!connectOff(k) && connecting !== k.id"
-                :title="connectOff(k) || undefined"
-                :aria-describedby="connectOff(k) ? `key-connect-off-${k.id}` : undefined"
-                :data-testid="`key-connect-${k.id}`"
-                @click="openRow('connect', k.id)"
-              >
-                {{ t('keys.connect') }}
-                <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
-              </button>
-              <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
-              <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
-              <p v-if="connectOff(k)" :id="`key-connect-off-${k.id}`" class="w-0 min-w-full text-xs text-ink-3 md:text-right" :data-testid="`key-connect-off-${k.id}`">{{ connectOff(k) }}</p>
+            <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
+              <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" :platform-visibility="app.platformVisibility" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
             </div>
-          </div>
-
-          <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <ConnectPanel
-              :api-key="k.key"
-              :api-key-id="k.id"
-              :platform="keyPlatform(k)"
-              :supported="keySupported(k)"
-              :key-expired="keyExpired(k)"
-              :key-disabled="k.status === 'inactive'"
-              :just-created="justCreated === k.id"
-              :spends-wallet="keyUsesWallet(k)"
-            />
-          </div>
-          <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" :platform-visibility="app.platformVisibility" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
-          </div>
-        </li>
-      </ul>
-      <Pager v-if="!loading && total > 0" :page="page" :pages="pages" :total="total" @go="goPage" />
+          </li>
+        </ul>
+      </template>
+      <Pager v-if="!loading && displayTotal > 0" :page="displayPage" :pages="displayPages" :total="displayTotal" @go="goPage" />
     </div>
 
     <ConfirmDialog

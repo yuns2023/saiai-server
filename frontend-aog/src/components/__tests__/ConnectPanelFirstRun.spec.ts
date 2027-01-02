@@ -12,6 +12,7 @@ vi.mock('@/api', async (importOriginal) => {
 })
 
 import ConnectPanel from '../ConnectPanel.vue'
+import { resetAutoInstallCodeClaims } from '@/lib/connect'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
@@ -37,26 +38,28 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   api.installCode.mockReset()
   api.me.mockReset()
+  resetAutoInstallCodeClaims()
 })
 
 describe('ConnectPanel strings around the command', () => {
-  it('just created (codes on): the created line once, the lead once, no separate "run claude" or validity lines', async () => {
+  it('just created (codes on): concise next step without repeating toast, compact footnote, no separate "run claude" line', async () => {
     api.installCode.mockResolvedValueOnce({ code: 'Q7M2K9XW4TRB', expires_at: new Date(Date.now() + 600_000).toISOString() } as InstallCodeResponse)
     const w = mountPanel({ justCreated: true })
     await flushPromises()
     const text = w.text()
-    expect(w.get('[data-testid=key-created-next]').text()).toBe('Key 已创建。复制下面的安装命令，在终端运行一次，然后运行 claude。')
-    expect(times(text, '命令只能用一次，10 分钟内有效，里面不含 Key。')).toBe(1)
-    expect(times(text, '运行 claude')).toBe(1)
+    expect(w.get('[data-testid=key-created-next]').text()).toBe('在终端运行以下命令，完成后启动 claude。')
+    expect(text).not.toContain('Key 已创建。')
     expect(w.find('[data-testid=connect-after-install]').exists()).toBe(false)
-    expect(text).not.toContain('10 分钟内有效，只能使用一次')
-    expect(text).not.toContain('一次性短命令')
-    expect(w.get('[data-testid=connect-hint]').text()).toContain('安装 AITP，保存这个 Key 并在后台启动。')
-    expect(times(text, '在终端运行一次')).toBe(1)
+    expect(w.get('[data-testid=connect-hint]').text()).toContain('单次有效，10 分钟后失效，不含 Key')
+    expect(w.get('[data-testid=connect-hint]').text()).toContain('aitp ui')
+    expect(w.get('[data-testid=connect-hint]').text()).toContain('aitp uninstall')
   })
 
-  it('opened later (not just created): shows platform launch instruction once', () => {
+  it('opened later (not just created): auto-generates first command and shows platform launch instruction once', async () => {
+    api.installCode.mockResolvedValueOnce({ code: 'Q7M2K9XW4TRB', expires_at: new Date(Date.now() + 600_000).toISOString() } as InstallCodeResponse)
     const w = mountPanel()
+    await flushPromises()
+    expect(api.installCode).toHaveBeenCalledTimes(1)
     expect(w.find('[data-testid=key-created-next]').exists()).toBe(false)
     expect(w.get('[data-testid=connect-after-install]').text()).toBe('装好后运行 claude，或直接打开 VS Code 的 Claude Code 插件。')
     expect(times(w.text(), '运行 claude')).toBe(1)
@@ -64,19 +67,18 @@ describe('ConnectPanel strings around the command', () => {
 
   it('codes off: the same rule for the full command', () => {
     const created = mountPanel({ codes: false, justCreated: true })
-    expect(created.get('[data-testid=key-created-next]').text()).toBe('Key 已创建。复制下面的命令，在终端运行一次，然后运行 claude。')
+    expect(created.get('[data-testid=key-created-next]').text()).toBe('复制下面的命令在终端运行，完成后运行 claude。')
     expect(created.find('[data-testid=connect-after-install]').exists()).toBe(false)
     expect(times(created.text(), '运行 claude')).toBe(1)
     created.unmount()
     const later = mountPanel({ codes: false, locale: 'en' })
     expect(later.get('[data-testid=connect-after-install]').text()).toBe('Then run claude, or open the Claude Code extension in VS Code.')
-    expect(later.get('[data-testid=connect-hint]').text()).toContain('Installs AITP, saves this key and starts it in the background.')
+    expect(later.get('[data-testid=connect-hint]').text()).toContain('Installs AITP and runs it in the background')
   })
 
   it('a refused key says how to fix it (enable under More)', async () => {
     api.installCode.mockRejectedValueOnce({ status: 400, reason: 'AITP_INSTALL_CODE_KEY_UNUSABLE', message: 'x' })
     const w = mountPanel()
-    await w.get('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid=connect-code-error]').text()).toBe('这个 Key 已停用或过期，不能生成安装命令。停用的 Key 可以在「更多」里启用。')
   })
@@ -198,7 +200,6 @@ describe('ConnectPanel on a key switched off while open', () => {
   it('a shown command disappears with every install action, and the panel says why (codes on)', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel()
-    await w.get('[data-testid=connect-code-generate]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid=connect-code-command]').exists()).toBe(true)
     await w.setProps({ keyDisabled: true })
@@ -224,7 +225,6 @@ describe('ConnectPanel on a key switched off while open', () => {
     let release!: (v: InstallCodeResponse) => void
     api.installCode.mockReturnValueOnce(new Promise<InstallCodeResponse>((r) => (release = r)))
     const w = mountPanel()
-    await w.get('[data-testid=connect-code-generate]').trigger('click')
     await w.setProps({ keyDisabled: true })
     release(reply('Q7M2K9XW4TRB'))
     await flushPromises()
@@ -242,17 +242,18 @@ describe('ConnectPanel on a key switched off while open', () => {
 })
 
 describe('ConnectPanel validity minutes', () => {
-  it('the lead takes the minutes from the same constant as the countdown (zh and en)', () => {
-    expect(mountPanel().get('[data-testid=connect-code-lead]').text()).toBe('命令只能用一次，10 分钟内有效，里面不含 Key。')
-    expect(mountPanel({ locale: 'en' }).get('[data-testid=connect-code-lead]').text()).toBe('The command works once, for 10 minutes, and does not contain the key.')
+  it('the footnote takes the minutes from the same constant as the countdown (zh and en)', () => {
+    expect(mountPanel().get('[data-testid=connect-hint]').text()).toContain('单次有效，10 分钟后失效，不含 Key')
+    resetAutoInstallCodeClaims()
+    expect(mountPanel({ locale: 'en' }).get('[data-testid=connect-hint]').text()).toContain('One-time use, expires in 10 min, no key inside')
   })
 })
 
-describe('ConnectPanel on a just-created key: the install command comes without a click', () => {
+describe('ConnectPanel auto-generate on open: the install command comes without a click', () => {
   const reply = (code: string) => ({ code, expires_at: new Date(Date.now() + 600_000).toISOString() }) as InstallCodeResponse
   const command = (w: ReturnType<typeof mountPanel>) => w.find('[data-testid=connect-code-command] pre')
 
-  it('requests one command on open and shows it, with 重新生成 as the button', async () => {
+  it('requests one command on open (just created or existing key) and shows it, with 重新生成 as the button', async () => {
     api.installCode.mockResolvedValueOnce(reply('Q7M2K9XW4TRB'))
     const w = mountPanel({ justCreated: true })
     await flushPromises()
@@ -262,8 +263,8 @@ describe('ConnectPanel on a just-created key: the install command comes without 
     expect(w.get('[data-testid=connect-code-generate]').text()).toBe('重新生成')
   })
 
-  it('not just created, codes off, disabled or unsupported: nothing is requested', async () => {
-    for (const opts of [{}, { justCreated: true, codes: false }, { justCreated: true, keyDisabled: true }, { justCreated: true, keyExpired: true }]) {
+  it('codes off, disabled, expired or unsupported: nothing is requested', async () => {
+    for (const opts of [{ justCreated: true, codes: false }, { codes: false }, { justCreated: true, keyDisabled: true }, { keyDisabled: true }, { justCreated: true, keyExpired: true }]) {
       const w = mountPanel(opts)
       await flushPromises()
       w.unmount()
@@ -329,19 +330,19 @@ describe('ConnectPanel on a just-created key: the install command comes without 
     api.installCode.mockReturnValueOnce(new Promise<InstallCodeResponse>((r) => (release = r)))
     const w = mountPanel({ justCreated: true })
     const next = () => w.get('[data-testid=key-created-next]').text()
-    expect(next()).toBe('Key 已创建。正在生成安装命令…')
+    expect(next()).toBe('正在生成安装命令…')
     release(reply('Q7M2K9XW4TRB'))
     await flushPromises()
-    expect(next()).toBe('Key 已创建。复制下面的安装命令，在终端运行一次，然后运行 claude。')
+    expect(next()).toBe('在终端运行以下命令，完成后启动 claude。')
     w.unmount()
     const again = mountPanel({ justCreated: true })
     await flushPromises()
-    expect(again.get('[data-testid=key-created-next]').text()).toBe('Key 已创建。点「生成安装命令」，在终端运行一次，然后运行 claude。')
+    expect(again.get('[data-testid=key-created-next]').text()).toBe('点「生成安装命令」，在终端运行后启动 claude。')
     again.unmount()
     api.installCode.mockRejectedValueOnce({ status: 503, message: 'x' })
     const failed = mount(ConnectPanel, { props: { apiKey: 'sk-test', apiKeyId: 7, justCreated: true }, global: { plugins: [i18n], stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()
-    expect(failed.get('[data-testid=key-created-next]').text()).toBe('Key 已创建。点「生成安装命令」，在终端运行一次，然后运行 claude。')
+    expect(failed.get('[data-testid=key-created-next]').text()).toBe('点「生成安装命令」，在终端运行后启动 claude。')
   })
 
   it('replies for the two shells arriving in reverse order each land on their own tab', async () => {

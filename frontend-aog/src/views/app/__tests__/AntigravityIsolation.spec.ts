@@ -121,12 +121,16 @@ describe('AOG switch-gated platform visibility regression', () => {
     expect(newBtn).toBeDefined()
     await newBtn!.trigger('click')
     await flushPromises()
-    const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
-    expect(planOptions.some((label) => label.includes('Claude Std'))).toBe(true)
-    expect(planOptions.some((label) => label.includes('Codex Std'))).toBe(true)
-    expect(planOptions.some((label) => label.includes('AGY Self Use'))).toBe(false)
-    expect(planOptions.some((label) => label.includes('Grok Std'))).toBe(false)
-    expect(planOptions.some((label) => label.includes('Retired Gemini'))).toBe(false)
+    expect(w.findAll('[data-testid^=key-plan-platform-]').map((b) => b.text())).toEqual(['Claude Code', 'Codex'])
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('Claude Std'))).toBe(true)
+    await w.get('[data-testid="key-plan-platform-openai"]').trigger('click')
+    const codexOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
+    expect(codexOptions.some((label) => label.includes('Codex Std'))).toBe(true)
+    expect(w.find('[data-testid="key-plan-platform-antigravity"]').exists()).toBe(false)
+    expect(w.find('[data-testid="key-plan-platform-grok"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('AGY Self Use')
+    expect(w.text()).not.toContain('Grok Std')
+    expect(w.text()).not.toContain('Retired Gemini')
   })
 
   it('switches on: exposes Antigravity and Grok groups and generates --antigravity-only / -AntigravityOnly and --grok-only / -GrokOnly commands', async () => {
@@ -168,16 +172,17 @@ describe('AOG switch-gated platform visibility regression', () => {
     const newBtn = w.findAll('button').find((b) => b.text().includes(i18n.global.t('keys.new')))!
     await newBtn.trigger('click')
     await flushPromises()
-    expect(w.findAll('[data-testid^=key-plan-section-header-]').map((h) => h.text())).toEqual([
+    expect(w.findAll('[data-testid^=key-plan-platform-]').map((h) => h.text())).toEqual([
       'Claude Code',
       'Codex',
       'Antigravity',
       'Grok'
     ])
-    const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
-    expect(planOptions.some((label) => label.includes('AGY Self Use'))).toBe(true)
-    expect(planOptions.some((label) => label.includes('Grok Std'))).toBe(true)
-    expect(planOptions.some((label) => label.includes('Retired Gemini'))).toBe(false)
+    await w.get('[data-testid="key-plan-platform-antigravity"]').trigger('click')
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(true)
+    await w.get('[data-testid="key-plan-platform-grok"]').trigger('click')
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('Grok Std'))).toBe(true)
+    expect(w.text()).not.toContain('Retired Gemini')
   })
 
   it('reactively updates available groups when publicSettings arrives after /groups/available', async () => {
@@ -200,13 +205,14 @@ describe('AOG switch-gated platform visibility regression', () => {
     await flushPromises()
     expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(false)
 
-    // Settings arrive later enabling Antigravity: groups re-read and AGY appears.
+    // Settings arrive later enabling Antigravity: groups re-read and AGY platform appears.
     appStore.settings = {
       site_name: 'AOG',
       api_base_url: 'https://gw.example.com',
       antigravity_user_visible_enabled: true
     } as PublicSettings
     await flushPromises()
+    await w.get('[data-testid="key-plan-platform-antigravity"]').trigger('click')
     expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('AGY Self Use'))).toBe(true)
   })
 
@@ -300,8 +306,9 @@ describe('AOG switch-gated platform visibility regression', () => {
     expect(newBtn.attributes('disabled')).toBeUndefined()
     await newBtn.trigger('click')
     await flushPromises()
-    const planOptions = w.findAll('[data-testid="key-plan-option"]').map((o) => o.text())
-    expect(planOptions.some((label) => label.includes('Claude Std'))).toBe(true)
-    expect(planOptions.some((label) => label.includes('Codex Std'))).toBe(true)
+    expect(w.findAll('[data-testid^=key-plan-platform-]').map((b) => b.text())).toEqual(['Claude Code', 'Codex'])
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('Claude Std'))).toBe(true)
+    await w.get('[data-testid="key-plan-platform-openai"]').trigger('click')
+    expect(w.findAll('[data-testid="key-plan-option"]').some((o) => o.text().includes('Codex Std'))).toBe(true)
   })
 })

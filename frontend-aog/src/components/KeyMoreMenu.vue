@@ -161,7 +161,7 @@ const danger = 'text-seal hover:bg-seal-wash focus:bg-seal-wash'
       ref="menu"
       role="menu"
       :aria-label="t('keyMenu.more')"
-      class="absolute right-0 z-20 mt-1 w-max min-w-[12rem] max-w-[calc(100vw-2.5rem)] rounded-md border border-rule bg-paper py-1 shadow-lg"
+      class="absolute right-0 z-20 mt-1 w-max min-w-[12rem] max-w-[calc(100vw-2.5rem)] rounded-md border border-field-line bg-paper py-1 shadow-sm"
       :data-testid="`key-more-menu-${apiKey.id}`"
     >
       <button type="button" role="menuitem" :class="[itemClass, plain]" data-testid="key-reveal" @click="pick(() => emit('reveal'))">

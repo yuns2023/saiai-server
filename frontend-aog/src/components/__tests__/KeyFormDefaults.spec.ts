@@ -50,7 +50,6 @@ function mountForm(
 type W = ReturnType<typeof mountForm>
 const capValue = (w: W) => (w.get('[data-testid=key-cap-input]').element as HTMLInputElement).value
 const pick = (w: W, id: number) => w.get(`input[type=radio][value="${id}"]`).setValue(true)
-const note = (w: W) => w.find('[data-testid=key-cap-default-note]')
 const submitBtn = (w: W) => w.get('button[type=submit]').element as HTMLButtonElement
 const limitsVisible = (w: W) => (w.get('[data-testid=key-limits]').element as HTMLElement).style.display !== 'none'
 async function submit(w: W): Promise<KeyFormValue | undefined> {
@@ -80,10 +79,9 @@ describe('最高价 default (plan maximum) for a new key', () => {
     expect(capValue(w)).toBe('0.2')
   })
 
-  it('typing the same value as the maximum still counts as edited (the default note goes away)', async () => {
+  it('typing the same value as the maximum still counts as edited', async () => {
     const w = mountForm()
     await w.get('[data-testid=key-cap-input]').setValue('0.30')
-    expect(note(w).exists()).toBe(false)
     await pick(w, 3)
     expect(capValue(w)).toBe('0.30')
   })
@@ -106,7 +104,6 @@ describe('最高价 default (plan maximum) for a new key', () => {
     expect(capValue(w)).toBe('')
     expect(w.get('[data-testid=key-cap-error]').text()).toBe('Enter a max price.')
     expect(submitBtn(w).disabled).toBe(true)
-    expect(note(w).exists()).toBe(false)
   })
 
   it('a plan read for an old plan never fills the newly picked plan; a late read for the same plan fills it while unedited', async () => {
@@ -121,7 +118,6 @@ describe('最高价 default (plan maximum) for a new key', () => {
     const later = { ...noRange, market_ask_min: '0.0300', market_ask_max: '0.4000', market_ask_step: '0.0100' } as Group
     await w.setProps({ groups: [{ ...pro, market_ask_max: '0.5000' } as Group, max, wide, later, fixed] })
     expect(capValue(w)).toBe('0.4')
-    expect(note(w).exists()).toBe(true)
     // Same plan, maximum raised again while still unedited: follows it.
     await w.setProps({ groups: [pro, max, wide, { ...later, market_ask_max: '0.4500' } as Group, fixed] })
     expect(capValue(w)).toBe('0.45')
@@ -131,7 +127,6 @@ describe('最高价 default (plan maximum) for a new key', () => {
     const w = mountForm()
     await pick(w, 5)
     expect(w.find('[data-testid=key-cap]').exists()).toBe(false)
-    expect(note(w).exists()).toBe(false)
     expect((await submit(w))?.market_max_rate).toBeNull()
     await pick(w, 2)
     expect(capValue(w)).toBe('0.3')
@@ -139,14 +134,13 @@ describe('最高价 default (plan maximum) for a new key', () => {
 })
 
 describe('最高价 when editing a key: never overwritten', () => {
-  it('keeps the stored value across plan reads and plan changes; no default note', async () => {
+  it('keeps the stored value across plan reads and plan changes', async () => {
     const w = mountForm({ initial: key() })
     expect(capValue(w)).toBe('0.1')
     await w.setProps({ groups: [{ ...pro, market_ask_max: '0.5000' } as Group, max, wide, noRange, fixed] })
     expect(capValue(w)).toBe('0.1')
     await pick(w, 3)
     expect(capValue(w)).toBe('0.1')
-    expect(note(w).exists()).toBe(false)
     // Unchanged: nothing sent for it.
     await pick(w, 1)
     expect((await submit(w))?.market_max_rate).toBeNull()
@@ -160,23 +154,24 @@ describe('最高价 when editing a key: never overwritten', () => {
   })
 })
 
-describe('default note above the button', () => {
-  it('shown only while the default applies (ZH and EN wording; never "the most you pay")', async () => {
+describe('最高价 quick presets and no redundant default note', () => {
+  it('renders up to 3 presets (min / mid / max), fills the field and syncs percent on click, and hides presets when min === max', async () => {
     const w = mountForm({ locale: 'zh' })
-    expect(note(w).text()).toBe('默认最高价涵盖本套餐所有号主定价。新会话先用便宜的号；便宜的没有空位时，也可能用到贵一些的。想省钱可以调低最高价。')
-    await w.get('[data-testid=key-cap-input]').setValue('0.2')
-    expect(note(w).exists()).toBe(false)
-    const en = mountForm()
-    expect(note(en).text()).toBe(
-      'By default the max price covers every owner price in this plan. New sessions try cheaper accounts first; when those have no free slot, a pricier one may serve. Lower the max price to save money.'
-    )
-    expect(en.text()).not.toMatch(/most you (will )?pay/i)
-  })
+    expect(w.find('[data-testid=key-cap-default-note]').exists()).toBe(false)
+    const presets = w.findAll('[data-testid^=key-cap-preset-]')
+    expect(presets.map((b) => b.text())).toEqual(['最低 3%', '中档 17%', '上限 30%'])
+    await w.get('[data-testid=key-cap-preset-mid]').trigger('click')
+    expect(capValue(w)).toBe('0.17')
+    expect(w.get('[data-testid=key-cap-percent]').text()).toBe('= 官方价的 17%')
+    await w.get('[data-testid=key-cap-preset-min]').trigger('click')
+    expect(capValue(w)).toBe('0.03')
+    expect(w.get('[data-testid=key-cap-percent]').text()).toBe('= 官方价的 3%')
+    w.unmount()
 
-  it('placed above the create button', () => {
-    const w = mountForm()
-    const order = Array.from(w.element.querySelectorAll('[data-testid=key-cap-default-note], button[type=submit]'))
-    expect(order.map((e) => (e as HTMLElement).tagName)).toEqual(['P', 'BUTTON'])
+    const sameBound = { ...pro, id: 90, market_ask_min: '0.1000', market_ask_max: '0.1000' } as unknown as Group
+    const flat = mountForm({ groups: [sameBound], locale: 'en' })
+    expect(flat.find('[data-testid=key-cap-presets]').exists()).toBe(false)
+    expect(flat.text()).not.toMatch(/most you (will )?pay/i)
   })
 })
 
@@ -248,7 +243,7 @@ describe('plan lines say what differs', () => {
     // Without a usable 最高价 there is no example (never "0%").
     await w.get('[data-testid=key-cap-input]').setValue('abc')
     expect(line(w, 'Max/Premium')).toBe('Max/Premium 号主定价：官方价的 3%–30% · Fable 按 2.5 倍计')
-    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前金额 = 标准价 × 成交价 × 模型倍率（标准价按本站价格表计算）。成交价是实际用到的那个号的号主定价。最终扣费以用量明细为准。')
+    expect(w.get('[data-testid=key-model-rate-help]').text()).toBe('折前费用 = 标准价 × 成交价 × 模型倍率，最终扣费以用量明细为准。')
   })
 
   it('the multiple comes from the plan data, not from the plan name', async () => {
@@ -278,13 +273,12 @@ describe('a disabled button always has its reason on screen', () => {
 })
 
 describe('resale choice under 可选限制', () => {
-  it('a new key: the choice is inside the collapsed section, default "Use it myself"; the collapsed hint names it', async () => {
+  it('a new key: the choice is inside the collapsed section, default Personal', async () => {
     const w = mountForm({ resaleEnabled: true })
     const mode = w.get('[data-testid=key-mode]')
     expect(w.get('[data-testid=key-limits]').element.contains(mode.element)).toBe(true)
     expect(limitsVisible(w)).toBe(false)
     expect((w.get('[data-testid=key-mode-self]').element as HTMLInputElement).checked).toBe(true)
-    expect(w.text()).toContain('Who uses the key (default: you)')
     expect((await submit(w))?.resale_rate).toBeNull()
   })
 
