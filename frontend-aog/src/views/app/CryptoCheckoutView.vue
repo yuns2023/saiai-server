@@ -101,6 +101,20 @@ const title = computed(() => {
 })
 /** "30.00 USDT", not "$30.00 USDT": one unit in the pay-to line. */
 const sendAmount = computed(() => usd(order.value?.amount).replace(/^\$/, ''))
+const remainingAmount = computed(() => (remaining.value ? usd(remaining.value).replace(/^\$/, '') : ''))
+/** True when any transfer is already received, confirming, credited, or unknown (fail closed on missing received_amount). */
+const hasAnyPayment = computed(() => {
+  const o = order.value
+  if (!o) return false
+  const got = toUnits(o.received_amount)
+  const conf = toUnits(o.confirming_amount)
+  const cred = toUnits(o.credited_amount)
+  return got === null || got > 0n || (conf !== null && conf > 0n) || (cred !== null && cred > 0n)
+})
+const canCopyFullAmount = computed(() => addressOk.value && !settled.value && !stale.value && !hasAnyPayment.value)
+const canCopyRemaining = computed(
+  () => !!remainingAmount.value && !settled.value && hasAnyPayment.value && !isPositive(order.value?.confirming_amount)
+)
 /**
  * Paid or expired: nothing more is asked of the visitor, so the address, QR code and notes fold away behind one
  * line (late transfers are still credited, so the address stays one click away).
@@ -279,7 +293,7 @@ onUnmounted(() => {
           <div class="label">{{ t('crypto.payAmount') }}</div>
           <div class="mt-1 flex flex-wrap items-center gap-2.5">
             <div class="num text-figure font-semibold leading-none tracking-tight" data-testid="crypto-amount">{{ usd(order.amount) }}</div>
-            <CopyButton v-if="addressOk && !settled" :value="sendAmount" small data-testid="crypto-copy-amount" />
+            <CopyButton v-if="canCopyFullAmount" :value="sendAmount" small data-testid="crypto-copy-amount" />
           </div>
           <div class="mt-2 text-sm text-ink-2">{{ order.asset }} · {{ networkLabel }}</div>
         </div>
@@ -372,7 +386,10 @@ onUnmounted(() => {
           </div>
         </dl>
         <p v-if="paidFull" class="mt-3 text-sm text-ok" data-testid="crypto-paid-full">{{ t('crypto.paidFull') }}</p>
-        <p v-else-if="remaining" class="mt-3 text-sm text-ink-2" data-testid="crypto-remaining">{{ t('crypto.remaining', { amount: usd(remaining) }) }}</p>
+        <p v-else-if="remaining" class="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2" data-testid="crypto-remaining">
+          <span>{{ t('crypto.remaining', { amount: usd(remaining) }) }}</span>
+          <CopyButton v-if="canCopyRemaining" :value="remainingAmount" small data-testid="crypto-copy-remaining" />
+        </p>
         <p v-if="hasHeld" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-held">{{ t('crypto.heldNote') }}</p>
         <p v-if="hasOrphaned" class="mt-2 text-sm text-ink-3">{{ t('crypto.orphanedNote') }}</p>
       </section>

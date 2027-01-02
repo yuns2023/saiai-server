@@ -500,13 +500,17 @@ describe('CryptoCheckoutView', () => {
   describe('per order state (review issue 7)', () => {
     const hidden = (w: Awaited<ReturnType<typeof mountView>>) => (w.get('[data-testid=crypto-send]').attributes('style') ?? '').includes('display: none')
 
-    it('pending: pay-to block open, amount copy, progress before notes, warn box, two states plus the gap', async () => {
+    it('pending: pay-to block open, progress before notes, warn box, two states plus the gap (no full-amount shortcut while confirming)', async () => {
+      const fresh = await mountView(order())
+      const amtCopy = fresh.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-amount')
+      expect(amtCopy?.props('value')).toBe('10.00')
+      fresh.unmount()
+
       const w = await mountView(order({ confirming_amount: '4', deposits: [deposit({ amount: '4' })] }))
       expect(w.find('[data-testid=crypto-address-toggle]').exists()).toBe(false)
       expect(hidden(w)).toBe(false)
-      // Compact copy button next to payable amount copies the numeric amount.
-      const amtCopy = w.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-amount')
-      expect(amtCopy?.props('value')).toBe('10.00')
+      // Full-amount shortcut is hidden once a transfer is already confirming, preventing accidental double-pay.
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
       // Chain warning uses warn tokens, keeping seal red for actual errors.
       expect(w.get('[data-testid=crypto-warning]').classes()).toContain('bg-warn-wash')
       expect(w.get('[data-testid=crypto-warning]').classes()).not.toContain('bg-seal-wash')
@@ -581,6 +585,21 @@ describe('CryptoCheckoutView', () => {
       routeHolder.route.params.id = '8'
       await flushPromises()
       expect(hidden(w)).toBe(true)
+    })
+
+    it('hides the full-amount copy button when partially paid or stale, and offers copying the fresh remaining amount', async () => {
+      const w = await mountView(order({ amount: '10', received_amount: '4', credited_amount: '4', confirming_amount: '0' }))
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
+      const remCopy = w.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-remaining')
+      expect(remCopy?.props('value')).toBe('6.00')
+
+      // Once refresh fails (stale), neither shortcut is shown.
+      api.getOrder.mockRejectedValueOnce({ status: 503 })
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(w.find('[data-testid=crypto-stale]').exists()).toBe(true)
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
+      expect(w.find('[data-testid=crypto-copy-remaining]').exists()).toBe(false)
     })
 
     it('English', async () => {

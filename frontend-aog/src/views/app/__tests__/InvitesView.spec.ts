@@ -175,6 +175,19 @@ describe('InvitesView failed writes', () => {
     expect(notify).toHaveBeenLastCalledWith('error', i18n.global.t('invites.limitDaily'))
   })
 
+  it('revoking a code updates its local row status even if the follow-up refresh fails', async () => {
+    const { w, notify } = await mountWithCode()
+    api.revoke.mockResolvedValueOnce(undefined)
+    api.overview.mockRejectedValueOnce({ status: 503, message: 'Service Unavailable' })
+    await w.findAll('button').find((b) => b.text() === '作废')!.trigger('click')
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+    expect(notify).toHaveBeenLastCalledWith('ok', i18n.global.t('invites.revoked'))
+    expect(w.text()).not.toContain('复制链接')
+    expect(w.findAll('button').some((b) => b.text() === '作废')).toBe(false)
+    expect(w.text()).toContain('已作废')
+  })
+
   it('create with no answer says a code may have been generated', async () => {
     const { w, notify } = await mountWithCode()
     api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK', message: 'network' })

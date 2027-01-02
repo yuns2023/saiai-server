@@ -1162,7 +1162,7 @@ export default {
     redeemFailed: '兑换失败，请检查兑换码。',
     redeemUnknown: '没有收到服务器的确认，兑换可能已经成功。请先看余额和余额记录。',
     redeemHistory: '余额记录',
-    historyShowAll: '显示全部（共 {n} 条）',
+    historyShowAll: '展开最近 {n} 条',
     historyCollapse: '收起',
     noRedeem: '还没有余额记录。',
     creditedBalance: '{amount} 已存入余额。',

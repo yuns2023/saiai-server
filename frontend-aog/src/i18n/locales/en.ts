@@ -1164,7 +1164,7 @@ const en: typeof zh = {
     redeemFailed: 'Could not redeem. Check the code.',
     redeemUnknown: 'No confirmation from the server; the code may have been redeemed. Check your balance and balance history first.',
     redeemHistory: 'Balance history',
-    historyShowAll: 'Show all ({n} total)',
+    historyShowAll: 'Show latest {n}',
     historyCollapse: 'Show fewer',
     noRedeem: 'No balance history yet.',
     creditedBalance: '{amount} added to your balance.',

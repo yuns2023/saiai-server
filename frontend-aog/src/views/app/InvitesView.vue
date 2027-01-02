@@ -118,9 +118,16 @@ async function confirmRevoke(): Promise<void> {
   busy.value = true
   try {
     await invitesApi.revoke(c.code)
+    // Mark the code revoked locally right away so a failed follow-up refresh never leaves copy/revoke active.
+    if (data.value) {
+      data.value = {
+        ...data.value,
+        codes: data.value.codes.map((item) => (item.code === c.code ? { ...item, status: 'expired' } : item))
+      }
+    }
     toRevoke.value = null
-    await load()
     app.notify('ok', t('invites.revoked'))
+    await load().catch(() => undefined)
   } catch (e) {
     toRevoke.value = null
     app.notify('error', reasonText(e, t('invites.revokeFailed'), t('invites.revokeUnknown')))

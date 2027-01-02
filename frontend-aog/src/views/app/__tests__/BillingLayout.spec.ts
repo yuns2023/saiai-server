@@ -303,7 +303,7 @@ describe('BillingView layout', () => {
     const w = await mountView()
     expect(w.findAll('[data-testid=redeem-history] tbody tr')).toHaveLength(8)
     const toggle = w.get('[data-testid=history-toggle]')
-    expect(toggle.text()).toBe('显示全部（共 10 条）')
+    expect(toggle.text()).toBe('展开最近 10 条')
     await toggle.trigger('click')
     expect(w.findAll('[data-testid=redeem-history] tbody tr')).toHaveLength(10)
     expect(toggle.text()).toBe('收起')
