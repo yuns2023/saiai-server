@@ -9,64 +9,68 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 )
 
-func antigravityIdentityFromAccount(account *Account) (googleID string, accountID int64) {
+func antigravityIdentitySeedFromAccount(account *Account) (seed string, accountID int64) {
 	if account == nil {
 		return "", 0
+	}
+	if persisted := strings.TrimSpace(account.GetExtraString(antigravity.ExtraKeyClientSeed)); persisted != "" {
+		return persisted, account.ID
 	}
 	return strings.TrimSpace(account.GetExtraString(antigravity.ExtraKeyGoogleID)), account.ID
 }
 
-// resolveAntigravityOutboundUserAgent resolves the User-Agent sent upstream
-// for an Antigravity gateway request. When normalization is enabled (default),
-// it returns an account-pinned official CLI User-Agent (deterministic OS/Arch
-// paired with the configured version/cl). When disabled, it preserves the
-// sanitized inbound User-Agent with fallbackUA as fallback.
-func resolveAntigravityOutboundUserAgent(account *Account, incomingUA, fallbackUA string) string {
-	googleID, accountID := antigravityIdentityFromAccount(account)
-	return resolveAntigravityOutboundUserAgentForIdentity(googleID, accountID, incomingUA, fallbackUA)
+// resolveAntigravityOutboundHeaders loads the Antigravity client identity
+// policy once and resolves both outbound User-Agent and X-Aicode-Account-Track
+// from that single snapshot so concurrent hot toggles cannot emit a mixed pair.
+func resolveAntigravityOutboundHeaders(account *Account, incomingUA, fallbackUA, incomingTrack string) (ua, track string) {
+	seed, accountID := antigravityIdentitySeedFromAccount(account)
+	return resolveAntigravityOutboundHeadersWithPolicy(
+		domain.CurrentAntigravityClientIdentity(),
+		seed,
+		accountID,
+		incomingUA,
+		fallbackUA,
+		incomingTrack,
+	)
 }
 
-func resolveAntigravityOutboundUserAgentForIdentity(googleID string, accountID int64, incomingUA, fallbackUA string) string {
-	policy := domain.CurrentAntigravityClientIdentity()
+func resolveAntigravityOutboundHeadersWithPolicy(
+	policy domain.AntigravityClientIdentity,
+	seed string,
+	accountID int64,
+	incomingUA, fallbackUA, incomingTrack string,
+) (ua, track string) {
 	if policy.NormalizeEnabled {
-		return antigravity.BuildNormalizedUserAgent(policy.ClientVersion, policy.ClientCL, googleID, accountID)
+		return antigravity.BuildNormalizedUserAgent(policy.ClientVersion, policy.ClientCL, seed, accountID),
+			antigravity.DefaultAccountTrack
 	}
 	if trimmedUA := strings.TrimSpace(incomingUA); trimmedUA != "" && len(trimmedUA) <= antigravity.MaxClientUserAgentBytes && !antigravity.HasControlChar(trimmedUA) {
-		return trimmedUA
+		ua = trimmedUA
+	} else if trimmedFallback := strings.TrimSpace(fallbackUA); trimmedFallback != "" {
+		ua = trimmedFallback
+	} else {
+		ua = antigravity.DefaultUserAgent
 	}
-	if trimmedFallback := strings.TrimSpace(fallbackUA); trimmedFallback != "" {
-		return trimmedFallback
+	if trimmedTrack := strings.TrimSpace(incomingTrack); trimmedTrack != "" && len(trimmedTrack) <= antigravity.MaxAccountTrackBytes && !antigravity.HasControlChar(trimmedTrack) {
+		track = trimmedTrack
 	}
-	return antigravity.DefaultUserAgent
-}
-
-// resolveAntigravityOutboundAccountTrack resolves X-Aicode-Account-Track. When
-// normalization is enabled it aligns gateway traffic with background Cloud Code
-// calls ("consumer"); when disabled it forwards the sanitized inbound header.
-func resolveAntigravityOutboundAccountTrack(incomingTrack string) string {
-	if domain.CurrentAntigravityClientIdentity().NormalizeEnabled {
-		return antigravity.DefaultAccountTrack
-	}
-	if track := strings.TrimSpace(incomingTrack); track != "" && len(track) <= antigravity.MaxAccountTrackBytes && !antigravity.HasControlChar(track) {
-		return track
-	}
-	return ""
+	return ua, track
 }
 
 // withAntigravityAccountUserAgent attaches the account's normalized outbound
 // User-Agent to ctx for background Antigravity Cloud Code calls so onboarding,
 // quota checks, and gateway traffic share one consistent fingerprint per account.
 func withAntigravityAccountUserAgent(ctx context.Context, account *Account) context.Context {
-	googleID, accountID := antigravityIdentityFromAccount(account)
-	return withAntigravityIdentityUserAgent(ctx, googleID, accountID)
+	seed, accountID := antigravityIdentitySeedFromAccount(account)
+	return withAntigravityIdentityUserAgent(ctx, seed, accountID)
 }
 
-func withAntigravityIdentityUserAgent(ctx context.Context, googleID string, accountID int64) context.Context {
+func withAntigravityIdentityUserAgent(ctx context.Context, seed string, accountID int64) context.Context {
 	policy := domain.CurrentAntigravityClientIdentity()
 	if !policy.NormalizeEnabled {
 		return ctx
 	}
-	ua := antigravity.BuildNormalizedUserAgent(policy.ClientVersion, policy.ClientCL, googleID, accountID)
+	ua := antigravity.BuildNormalizedUserAgent(policy.ClientVersion, policy.ClientCL, seed, accountID)
 	return antigravity.WithRequestUserAgent(ctx, ua)
 }
 

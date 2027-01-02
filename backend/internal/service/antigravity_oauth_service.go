@@ -619,8 +619,15 @@ func (s *AntigravityOAuthService) CreateAccountFromOAuth(ctx context.Context, in
 	}
 
 	// Step 4: LoadCodeAssist (degradable on create).
-	googleID, _ := extra[antigravity.ExtraKeyGoogleID].(string)
-	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, googleID, 0)
+	// When FetchUserInfo fails or omits Google ID, persist a stable client seed
+	// so onboarding LoadCodeAssist and all post-save traffic share one OS/Arch.
+	identitySeed, _ := extra[antigravity.ExtraKeyGoogleID].(string)
+	identitySeed = strings.TrimSpace(identitySeed)
+	if identitySeed == "" {
+		identitySeed = "seed-" + randomShortHex()
+		extra[antigravity.ExtraKeyClientSeed] = identitySeed
+	}
+	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, identitySeed, 0)
 	lca, lcaErr := s.client.LoadCodeAssist(lcaCtx, rfResp.AccessToken, proxyURL)
 	if lcaErr != nil {
 		slog.Warn("antigravity_oauth.create_load_code_assist_failed", "error", lcaErr)
@@ -764,11 +771,14 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	}
 
 	// Step 4: LoadCodeAssist (degradable).
-	reauthGoogleID := expectedGoogleID
-	if reauthGoogleID == "" && fetchedUserInfo != nil {
-		reauthGoogleID = strings.TrimSpace(fetchedUserInfo.ID)
+	reauthSeed := strings.TrimSpace(existing.GetExtraString(antigravity.ExtraKeyClientSeed))
+	if reauthSeed == "" {
+		reauthSeed = expectedGoogleID
 	}
-	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, reauthGoogleID, accountID)
+	if reauthSeed == "" && fetchedUserInfo != nil {
+		reauthSeed = strings.TrimSpace(fetchedUserInfo.ID)
+	}
+	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, reauthSeed, accountID)
 	lca, lcaErr := s.client.LoadCodeAssist(lcaCtx, rfResp.AccessToken, proxyURL)
 	if lcaErr != nil {
 		slog.Warn("antigravity_oauth.reauth_load_code_assist_failed", "account_id", accountID, "error", lcaErr)

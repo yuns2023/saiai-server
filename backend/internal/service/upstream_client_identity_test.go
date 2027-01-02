@@ -32,12 +32,13 @@ func TestAntigravityClientIdentity_NormalizationAndHotToggle(t *testing.T) {
 
 	// Default policy: normalization enabled, pinned OS/Arch for this account regardless of inbound UA.
 	domain.SetAntigravityClientIdentity(domain.DefaultAntigravityClientIdentity())
-	uaWin := resolveAntigravityOutboundUserAgent(acc, "antigravity/cli/1.5.0 (aidev_client; os_type=windows; arch=amd64; cl=999; auth_method=consumer)", antigravity.DefaultUserAgent)
-	uaMac := resolveAntigravityOutboundUserAgent(acc, "antigravity/cli/1.7.1 (aidev_client; os_type=darwin; arch=arm64; cl=1111; auth_method=consumer)", antigravity.DefaultUserAgent)
+	uaWin, trkWin := resolveAntigravityOutboundHeaders(acc, "antigravity/cli/1.5.0 (aidev_client; os_type=windows; arch=amd64; cl=999; auth_method=consumer)", antigravity.DefaultUserAgent, "custom-track")
+	uaMac, trkMac := resolveAntigravityOutboundHeaders(acc, "antigravity/cli/1.7.1 (aidev_client; os_type=darwin; arch=arm64; cl=1111; auth_method=consumer)", antigravity.DefaultUserAgent, "other-track")
 	wantDefault := antigravity.FormatUserAgent(antigravity.DefaultClientVersion, antigravity.DefaultClientCL, expectedOSArch.OSType, expectedOSArch.Arch)
 	require.Equal(t, wantDefault, uaWin)
 	require.Equal(t, wantDefault, uaMac)
-	require.Equal(t, antigravity.DefaultAccountTrack, resolveAntigravityOutboundAccountTrack("custom-track"))
+	require.Equal(t, antigravity.DefaultAccountTrack, trkWin)
+	require.Equal(t, antigravity.DefaultAccountTrack, trkMac)
 
 	// Background OAuth/quota context carries the exact same account-pinned UA.
 	bgCtx := withAntigravityAccountUserAgent(context.Background(), acc)
@@ -49,17 +50,118 @@ func TestAntigravityClientIdentity_NormalizationAndHotToggle(t *testing.T) {
 		ClientVersion:    "1.9.0",
 		ClientCL:         "2026010101",
 	})
-	uaBumped := resolveAntigravityOutboundUserAgent(acc, "antigravity/cli/1.5.0 (windows)", antigravity.DefaultUserAgent)
+	uaBumped, trkBumped := resolveAntigravityOutboundHeaders(acc, "antigravity/cli/1.5.0 (windows)", antigravity.DefaultUserAgent, "custom-track")
 	require.Equal(t, antigravity.FormatUserAgent("1.9.0", "2026010101", expectedOSArch.OSType, expectedOSArch.Arch), uaBumped)
+	require.Equal(t, antigravity.DefaultAccountTrack, trkBumped)
 
-	// Hot disable falls back to passthrough.
+	// Hot disable falls back to passthrough for both headers atomically.
 	domain.SetAntigravityClientIdentity(domain.AntigravityClientIdentity{
 		NormalizeEnabled: false,
 		ClientVersion:    "1.9.0",
 		ClientCL:         "2026010101",
 	})
-	require.Equal(t, "custom-agy/1.0", resolveAntigravityOutboundUserAgent(acc, "custom-agy/1.0", antigravity.DefaultUserAgent))
-	require.Equal(t, "trk-1", resolveAntigravityOutboundAccountTrack("trk-1"))
+	uaPass, trkPass := resolveAntigravityOutboundHeaders(acc, "custom-agy/1.0", antigravity.DefaultUserAgent, "trk-1")
+	require.Equal(t, "custom-agy/1.0", uaPass)
+	require.Equal(t, "trk-1", trkPass)
+}
+
+func TestAntigravityDegradedOnboardingPersistsStableClientSeed(t *testing.T) {
+	t.Cleanup(func() {
+		domain.SetAntigravitySwitches(domain.AntigravitySwitches{})
+		domain.SetAntigravityClientIdentity(domain.DefaultAntigravityClientIdentity())
+	})
+	domain.SetAntigravitySwitches(domain.AntigravitySwitches{
+		PlatformEnabled:   true,
+		SchedulingEnabled: true,
+		GatewayEnabled:    true,
+	})
+	domain.SetAntigravityClientIdentity(domain.DefaultAntigravityClientIdentity())
+
+	var seenCreateUA string
+	var seenQuotaUA string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case antigravity.LoadCodeAssistPath:
+			seenCreateUA = r.Header.Get("User-Agent")
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"proj-degraded"}`))
+		case antigravity.RetrieveUserQuotaSummaryPath:
+			seenQuotaUA = r.Header.Get("User-Agent")
+			_, _ = w.Write([]byte(`{"quotaWindows":[]}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer upstream.Close()
+
+	realHTTPClient := antigravity.NewClient(antigravity.ClientConfig{
+		ClientID:         "cid",
+		ClientSecret:     "sec",
+		CloudCodeBaseURL: upstream.URL,
+	})
+	// Simulate degraded onboarding: FetchUserInfo fails, LoadCodeAssist succeeds.
+	fakeClient := &agyFakeClient{
+		configured: true,
+		clientID:   "cid",
+		exchangeFn: func(context.Context, string, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{
+				AccessToken:  "ex-at",
+				RefreshToken: "rt-1",
+				ExpiresIn:    3600,
+			}, nil
+		},
+		refreshFn: func(context.Context, string, string) (*antigravity.TokenResponse, error) {
+			return &antigravity.TokenResponse{
+				AccessToken:  "rf-at",
+				RefreshToken: "rt-1",
+				ExpiresIn:    3600,
+			}, nil
+		},
+		userInfoFn: func(context.Context, string, string) (*antigravity.UserInfo, error) {
+			return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "userinfo down"}
+		},
+		loadAssistFn: realHTTPClient.LoadCodeAssist,
+		quotaFn:      realHTTPClient.RetrieveUserQuotaSummary,
+	}
+
+	acctRepo := newAgyFakeAccountRepo()
+	sessions := newAgyFakeSessionStore()
+	sessions.sessions["sess-degraded"] = &AntigravityOAuthSession{
+		State:        "state-1",
+		CodeVerifier: "verifier-1",
+	}
+	oauthSvc := &AntigravityOAuthService{
+		accountRepo:  acctRepo,
+		sessionStore: sessions,
+		client:       fakeClient,
+	}
+
+	res, err := oauthSvc.CreateAccountFromOAuth(context.Background(), AntigravityCreateFromOAuthInput{
+		SessionID: "sess-degraded",
+		Code:      "auth-code",
+		State:     "state-1",
+		Name:      "degraded-agy",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res.Account)
+	require.NotEmpty(t, seenCreateUA)
+
+	saved := acctRepo.accounts[res.Account.ID]
+	require.NotNil(t, saved)
+	require.NotEmpty(t, saved.GetExtraString(antigravity.ExtraKeyClientSeed), "degraded onboarding must persist antigravity_client_seed")
+
+	// Simulate an arbitrary DB ID assignment (e.g. ID=2 which hashes differently from ID=1 or "")
+	// and even later google_id backfill: the persisted client seed keeps UA 100% identical.
+	saved.ID = 2
+	saved.Extra[antigravity.ExtraKeyGoogleID] = "later-backfilled-google-id"
+
+	gwUA, gwTrack := resolveAntigravityOutboundHeaders(saved, "antigravity/cli/1.5.0 (windows)", antigravity.DefaultUserAgent, "custom")
+	require.Equal(t, seenCreateUA, gwUA)
+	require.Equal(t, antigravity.DefaultAccountTrack, gwTrack)
+
+	_, err = oauthSvc.RetrieveQuotaForAccount(context.Background(), saved)
+	require.NoError(t, err)
+	require.Equal(t, seenCreateUA, seenQuotaUA)
 }
 
 func TestGrokClientIdentity_NormalizationAndHotToggle(t *testing.T) {

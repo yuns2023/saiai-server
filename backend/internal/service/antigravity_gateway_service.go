@@ -525,13 +525,13 @@ func (s *AntigravityGatewayService) buildUpstreamRequest(
 	}
 	req.Header.Set("Content-Type", ct)
 
-	ua := resolveAntigravityOutboundUserAgent(account, userAgent, s.defaultUserAgent())
+	ua, track := resolveAntigravityOutboundHeaders(account, userAgent, s.defaultUserAgent(), accountTrack)
 	req.Header.Set("User-Agent", ua)
 
 	if contentEncoding == pkghttputil.ContentEncodingGzip {
 		req.Header.Set("Content-Encoding", pkghttputil.ContentEncodingGzip)
 	}
-	if track := resolveAntigravityOutboundAccountTrack(accountTrack); track != "" {
+	if track != "" {
 		req.Header.Set("X-Aicode-Account-Track", track)
 	}
 	return req, nil
