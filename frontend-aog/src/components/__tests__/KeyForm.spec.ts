@@ -75,7 +75,7 @@ describe('KeyForm groups', () => {
     expect(w.findAll('input[type=radio]')).toHaveLength(1)
   })
 
-  it('groups plans by platform in PLATFORM_ORDER when 2+ platforms are offered', () => {
+  it('groups plans under a platform segmented control in PLATFORM_ORDER when 2+ platforms are offered, links default name until edited, and keeps edited key platform selected', async () => {
     const groups = [
       { id: 10, name: 'Grok Std', platform: 'grok', rate_multiplier: 1 },
       { id: 11, name: 'Codex Std', platform: 'openai', rate_multiplier: 1 },
@@ -83,9 +83,30 @@ describe('KeyForm groups', () => {
       { id: 13, name: 'AGY Std', platform: 'antigravity', rate_multiplier: 1 }
     ] as Group[]
     const w = mount(KeyForm, { props: { groups, rates: {} }, global: { plugins: [i18n] } })
-    const headers = w.findAll('[data-testid^=key-plan-section-header-]').map((el) => el.text())
-    expect(headers).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
-    expect(w.findAll('[data-testid=key-plan-option]')).toHaveLength(4)
+    const buttons = w.findAll('[data-testid^=key-plan-platform-]')
+    expect(buttons.map((el) => el.text())).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
+    // Only the active platform's plans are rendered.
+    expect(planOptions(w)).toHaveLength(1)
+    expect(planOptions(w)[0]).toMatch(/^Claude Std · /)
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('Claude Key')
+
+    // Switching platform switches visible plans, selects its first plan, and updates the untouched default name.
+    await w.get('[data-testid=key-plan-platform-openai]').trigger('click')
+    expect(planOptions(w)[0]).toMatch(/^Codex Std · /)
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('Codex Key')
+
+    // Once the user edits the name, switching platforms keeps the typed name.
+    await w.get('[data-testid=key-name]').setValue('My Custom Key')
+    await w.get('[data-testid=key-plan-platform-grok]').trigger('click')
+    expect(planOptions(w)[0]).toMatch(/^Grok Std · /)
+    expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('My Custom Key')
+
+    // Editing an existing key opens on its own platform and keeps its name.
+    const editKey = { ...existing, name: 'my-codex', group_id: 11, group: groups[1] } as unknown as ApiKey
+    const edit = mount(KeyForm, { props: { groups, rates: {}, initial: editKey }, global: { plugins: [i18n] } })
+    expect(edit.get('[data-testid=key-plan-platform-openai]').attributes('aria-pressed')).toBe('true')
+    expect(planOptions(edit)[0]).toMatch(/^Codex Std · /)
+    expect((edit.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('my-codex')
   })
 
   it('keeps a key bound to a disabled or retired platform on a neutral otherGroup option when saving', async () => {

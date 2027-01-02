@@ -227,27 +227,30 @@ function order(w: Awaited<ReturnType<typeof mountOverview>>, ids: string[]): str
 }
 
 describe('OverviewView order', () => {
-  it('top: balance, today, keys (count + link); then recent calls; owner lines below; who is signed in last', async () => {
+  it('top: balance, today, keys (count + link); then recent requests; owner lines below; no duplicate footer identity', async () => {
     const w = await mountOverview({ owner: true })
-    const ids = ['overview-balance', 'overview-today', 'overview-keys', 'overview-recent', 'overview-services', 'overview-identity']
+    const ids = ['overview-balance', 'overview-today', 'overview-keys', 'overview-recent', 'overview-services']
     expect(order(w, ids)).toEqual(ids)
+    expect(w.find('[data-testid=overview-identity]').exists()).toBe(false)
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('2')
     expect(w.get('[data-testid=overview-keys-link]').findComponent(RouterLinkStub).props('to')).toBe('/keys')
-    // Requests today and this month are still shown, lower down.
+    // Requests today and this month are still shown, lower down, without the bare charge row hint.
     expect(w.get('[data-testid=overview-secondary]').text()).toContain('23')
     expect(w.get('[data-testid=overview-secondary]').text()).toContain('$4.31')
+    expect(w.get('[data-testid=overview-secondary]').text()).not.toContain(i18n.global.t('charge.rowHint'))
     // Owner info is kept.
     expect(w.find('[data-testid=overview-hosted]').exists()).toBe(true)
   })
 
-  it('no key yet: count 0, and the first-run steps (with the one 新建 Key link) come before recent requests', async () => {
+  it('no key yet and no historical requests: count 0, first-run steps shown, empty recent section hidden', async () => {
     const w = await mountOverview({ keys: 0 })
     expect(w.get('[data-testid=overview-key-count]').text()).toBe('0')
     // The steps carry the only link to the create form.
     expect(w.find('[data-testid=overview-keys-link]').exists()).toBe(false)
     expect(w.find('[data-testid=overview-new-key]').exists()).toBe(false)
     expect(w.text()).toContain(i18n.global.t('overview.firstRunTitleTwo'))
-    expect(order(w, ['overview-first-run', 'overview-recent'])).toEqual(['overview-first-run', 'overview-recent'])
+    expect(w.find('[data-testid=overview-first-run]').exists()).toBe(true)
+    expect(w.find('[data-testid=overview-recent]').exists()).toBe(false)
     expect(w.find('[data-testid=overview-no-calls]').exists()).toBe(false)
   })
 

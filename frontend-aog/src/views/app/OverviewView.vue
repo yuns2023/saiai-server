@@ -60,12 +60,15 @@ const latestNotices = computed(() => notices.items.slice(0, 3))
  */
 const creditOnHand = computed(() => balanceFresh.value && (knownBalance(auth.user) ?? 0) > 0)
 
-/** 充值 → 新建 Key → 安装命令 (no 充值 with credit on hand), each with a link to its page. */
-const firstRunSteps = computed(() => [
+/** 充值 → 新建 Key → 安装命令 (no 充值 with credit on hand); step 3 has no link while no key exists yet. */
+const firstRunSteps = computed<Array<{ text: string; link?: string; to?: string | { path: string; query?: Record<string, string> } }>>(() => [
   ...(creditOnHand.value ? [] : [{ text: 'overview.firstRun1', link: 'overview.firstRun1Go', to: '/billing' }]),
   { text: 'overview.firstRun2', link: 'overview.newKey', to: { path: '/keys', query: { new: '1' } } },
-  { text: 'overview.firstRun3', link: 'overview.firstRun3Go', to: '/keys' }
+  { text: 'overview.firstRun3' }
 ])
+
+/** Hide the empty recent-requests block on first run (0 keys and no historical records) so setup stays the focus. */
+const showRecent = computed(() => !firstRun.value || loading.value || failed.value || recentFailed.value || recent.value.length > 0)
 
 /** Hosted accounts in my name now; the shell keeps the store fresh, so this follows it. */
 const hostedCurrent = computed(() => hosted.accounts.filter((a) => a.current).length)
@@ -274,7 +277,9 @@ watch(() => app.dataVersion.keys, load)
         <ol class="mt-3 space-y-2 text-sm text-ink-2">
           <li v-for="(step, i) in firstRunSteps" :key="step.text" class="flex gap-2" :data-testid="`overview-step-${i + 1}`">
             <span class="num shrink-0 text-ink-3">{{ i + 1 }}</span>
-            <span class="min-w-0">{{ t(step.text) }} <RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></span>
+            <span class="min-w-0">
+              {{ t(step.text) }}<template v-if="step.to && step.link">{{ ' ' }}<RouterLink :to="step.to" class="whitespace-nowrap">{{ t(step.link) }}</RouterLink></template>
+            </span>
           </li>
         </ol>
         <p v-if="creditOnHand" class="mt-3 text-sm text-ink-3" data-testid="overview-first-run-credit">
@@ -282,8 +287,8 @@ watch(() => app.dataVersion.keys, load)
         </p>
       </div>
 
-      <!-- Recent calls -->
-      <section class="mt-9" aria-labelledby="recent-title" data-testid="overview-recent">
+      <!-- Recent requests -->
+      <section v-if="showRecent" class="mt-9" aria-labelledby="recent-title" data-testid="overview-recent">
         <div class="flex items-baseline justify-between">
           <h2 id="recent-title" class="text-md font-semibold">{{ t('overview.recent') }}</h2>
           <RouterLink to="/usage" class="text-sm">{{ t('overview.allUsage') }}</RouterLink>
@@ -303,7 +308,6 @@ watch(() => app.dataVersion.keys, load)
               <template v-else>{{ money(monthCost) }}</template>
             </dd>
           </div>
-          <div>{{ t('charge.rowHint') }}</div>
         </dl>
         <div class="mt-3">
           <p v-if="failed || recentFailed" class="py-6 text-sm text-seal" role="alert">
@@ -390,18 +394,6 @@ watch(() => app.dataVersion.keys, load)
           </li>
         </ul>
       </section>
-
-      <!-- Who is signed in: reference only, so it comes last. -->
-      <dl class="mt-10 flex flex-wrap gap-x-8 gap-y-1 border-t border-rule-soft pt-3 text-xs text-ink-3" data-testid="overview-identity">
-        <div v-if="user?.username" class="flex min-w-0 gap-2">
-          <dt>{{ t('overview.holder') }}</dt>
-          <dd class="min-w-0 truncate text-ink-2" :title="user.username">{{ user.username }}</dd>
-        </div>
-        <div class="flex min-w-0 gap-2">
-          <dt>{{ t('overview.signedInAs') }}</dt>
-          <dd class="min-w-0 truncate text-ink-2">{{ user?.email }}</dd>
-        </div>
-      </dl>
     </template>
   </section>
 </template>

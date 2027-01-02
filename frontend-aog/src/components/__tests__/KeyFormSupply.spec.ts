@@ -101,23 +101,23 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await flushPromises()
     await pick(w, 7)
     // A new key starts at the plan maximum (30%): the highest step.
-    expect(line(w)).toBe('按这个最高价，现在：充足')
-    expect(w.get('[data-testid=key-cap-supply-note]').text()).toBe('按普通新设备估算；个别模型另有限制。')
+    expect(line(w)).toBe('当前空位：充足')
+    expect(w.find('[data-testid=key-cap-supply-note]').exists()).toBe(false)
     await typeCap(w, '0.15')
-    expect(line(w)).toBe('按这个最高价，现在：空位少')
+    expect(line(w)).toBe('当前空位：空位少')
     await typeCap(w, '0.12')
-    expect(line(w)).toBe('按这个最高价，现在：空位少')
+    expect(line(w)).toBe('当前空位：空位少')
     await typeCap(w, '0.17')
-    expect(line(w)).toBe('按 15% 档参考，现在：空位少')
+    expect(line(w)).toBe('按 15% 档参考，当前空位：空位少')
     await typeCap(w, '0.03')
-    expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    expect(line(w)).toBe('当前空位：没有空号')
     // Between a "none" step and a "tight" one: the cheaper step's 没有空号 is named as that step's.
     await typeCap(w, '0.05')
-    expect(line(w)).toBe('按 3% 档参考，现在：没有空号；更高的最高价可能有。')
+    expect(line(w)).toBe('按 3% 档参考，当前空位：没有空号；更高的最高价可能有。')
     await typeCap(w, '0.035')
-    expect(line(w)).toBe('按 3% 档参考，现在：没有空号；更高的最高价可能有。')
+    expect(line(w)).toBe('按 3% 档参考，当前空位：没有空号；更高的最高价可能有。')
     await typeCap(w, '0.9')
-    expect(line(w)).toBe('按这个最高价，现在：充足')
+    expect(line(w)).toBe('当前空位：充足')
     // Typing never reads again.
     expect(status.fetch).toHaveBeenCalledTimes(1)
   })
@@ -129,7 +129,7 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await pick(w, 7)
     for (const v of ['', 'abc', '0.12345', '0.02']) {
       await typeCap(w, v)
-      expect(line(w), v).toBe('按这个最高价，现在：—')
+      expect(line(w), v).toBe('当前空位：—')
     }
   })
 
@@ -148,10 +148,10 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await flushPromises()
     await pick(w, 7)
     await typeCap(w, '0.2')
-    expect(line(w)).toBe('按这个最高价，现在：充足')
+    expect(line(w)).toBe('当前空位：充足')
     await pick(w, 8)
     await typeCap(w, '0.2')
-    expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    expect(line(w)).toBe('当前空位：没有空号')
     expect(status.fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -160,17 +160,17 @@ describe('KeyForm: what this 最高价 finds now', () => {
     status.fetch.mockReturnValueOnce(d.promise)
     const w = mountForm()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
     await pick(w, 8)
     d.resolve(okResult())
     await flushPromises()
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
     // The next regular read (60 s later) is used.
     status.fetch.mockResolvedValueOnce(okResult())
     await vi.advanceTimersByTimeAsync(60_000)
     await flushPromises()
     await typeCap(w, '0.2')
-    expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    expect(line(w)).toBe('当前空位：没有空号')
   })
 
   it('an answer received before the plan change is recomputed for the new plan', async () => {
@@ -179,10 +179,10 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await flushPromises()
     await pick(w, 8)
     await typeCap(w, '0.2')
-    expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    expect(line(w)).toBe('当前空位：没有空号')
     await pick(w, 7)
     await typeCap(w, '0.2')
-    expect(line(w)).toBe('按这个最高价，现在：充足')
+    expect(line(w)).toBe('当前空位：充足')
     expect(status.fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -192,14 +192,14 @@ describe('KeyForm: what this 最高价 finds now', () => {
     const w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：充足')
+    expect(line(w)).toBe('当前空位：充足')
     // Hidden for the whole period: no refresh read refreshes the sample.
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     try {
       await vi.advanceTimersByTimeAsync(4 * 60_000 + 29_000)
-      expect(line(w)).toBe('按这个最高价，现在：充足')
+      expect(line(w)).toBe('当前空位：充足')
       await vi.advanceTimersByTimeAsync(1_002)
-      expect(line(w)).toBe('按这个最高价，现在：—')
+      expect(line(w)).toBe('当前空位：—')
     } finally {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
     }
@@ -210,14 +210,14 @@ describe('KeyForm: what this 最高价 finds now', () => {
     const w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：充足')
+    expect(line(w)).toBe('当前空位：充足')
     // Expiry: the next read, which answers with the plan now closed.
     const closed = okResult({ tiers: [{ id: 7, name: 'Max', state: 'busy', price_steps: [...ladderB] }] })
     status.fetch.mockResolvedValueOnce(closed)
     await vi.advanceTimersByTimeAsync(60_000)
     await flushPromises()
     expect(status.fetch).toHaveBeenCalledTimes(2)
-    expect(line(w)).toBe('按这个最高价，现在：没有空号')
+    expect(line(w)).toBe('当前空位：没有空号')
   })
 
   it('a stale answer, a 404, a failed read: "—"; maintenance says maintenance', async () => {
@@ -225,7 +225,7 @@ describe('KeyForm: what this 最高价 finds now', () => {
     let w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
     w.unmount()
 
     for (const res of [{ kind: 'disabled' }, { kind: 'error' }] as StatusResult[]) {
@@ -233,7 +233,7 @@ describe('KeyForm: what this 最高价 finds now', () => {
       w = mountForm()
       await flushPromises()
       await pick(w, 7)
-      expect(line(w)).toBe('按这个最高价，现在：—')
+      expect(line(w)).toBe('当前空位：—')
       w.unmount()
     }
 
@@ -241,7 +241,7 @@ describe('KeyForm: what this 最高价 finds now', () => {
     w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：正在维护')
+    expect(line(w)).toBe('当前空位：正在维护')
   })
 
   it('a ladder of another price range (one side not yet updated) says "—"', async () => {
@@ -251,9 +251,9 @@ describe('KeyForm: what this 最高价 finds now', () => {
     await flushPromises()
     await pick(w, 7)
     await typeCap(w, '0.4')
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
     await typeCap(w, '0.15')
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
   })
 
   it('a plan the page does not list says "—"', async () => {
@@ -261,7 +261,7 @@ describe('KeyForm: what this 最高价 finds now', () => {
     const w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('按这个最高价，现在：—')
+    expect(line(w)).toBe('当前空位：—')
   })
 
   it('a fixed-price plan has no 最高价 and no line; a form without free-price plans never reads', async () => {
@@ -291,14 +291,14 @@ describe('KeyForm: what this 最高价 finds now', () => {
     const w = mountForm()
     await flushPromises()
     await pick(w, 7)
-    expect(line(w)).toBe('At this max price, now: plenty of room')
+    expect(line(w)).toBe('Slots now: plenty of room')
     await typeCap(w, '0.17')
-    expect(line(w)).toBe('Based on the 15% step, now: little room')
+    expect(line(w)).toBe('At 15% step, slots now: little room')
     await typeCap(w, '0.03')
-    expect(line(w)).toBe('At this max price, now: no account available')
+    expect(line(w)).toBe('Slots now: no account available')
     await typeCap(w, '')
-    expect(line(w)).toBe('At this max price, now: —')
-    expect(w.get('[data-testid=key-cap-supply-note]').text()).toBe('Estimated for an ordinary new device; some models have their own limits.')
+    expect(line(w)).toBe('Slots now: —')
+    expect(w.find('[data-testid=key-cap-supply-note]').exists()).toBe(false)
   })
 })
 
@@ -327,7 +327,7 @@ describe('KeysView: the line in create and edit, never blocking a save', () => {
 
     await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid=key-cap-supply-line]').text()).toBe('按这个最高价，现在：空位少')
+    expect(w.get('[data-testid=key-cap-supply-line]').text()).toBe('当前空位：空位少')
     api.update.mockResolvedValue(key())
     await w.find('form').trigger('submit')
     await flushPromises()
@@ -339,7 +339,7 @@ describe('KeysView: the line in create and edit, never blocking a save', () => {
     const form = w.findAll('form')[0]
     await form.get('input[type=radio][value="7"]').setValue(true)
     await flushPromises()
-    expect(form.get('[data-testid=key-cap-supply-line]').text()).toBe('按这个最高价，现在：—')
+    expect(form.get('[data-testid=key-cap-supply-line]').text()).toBe('当前空位：—')
     await form.trigger('submit')
     await flushPromises()
     expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ group_id: 7, market_max_rate: '0.3' }))

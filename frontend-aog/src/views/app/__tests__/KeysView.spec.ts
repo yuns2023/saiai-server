@@ -163,5 +163,47 @@ describe('KeysView multi-platform badges and ConnectPanel platform prop', () => 
     expect(w.findComponent({ name: 'ConnectPanel' }).props('platform')).toBe('openai')
     await w.get('[data-testid=key-connect-4]').trigger('click')
     expect(w.findComponent({ name: 'ConnectPanel' }).props('platform')).toBe('grok')
+
+    // Non-empty list hides the repetitive header lead.
+    expect(w.text()).not.toContain(i18n.global.t('keys.lead'))
+
+    // Multi-platform filter bar filters by platform, search query, and status, and resets cleanly.
+    expect(w.find('[data-testid=keys-filters]').exists()).toBe(true)
+    await w.get('[data-testid=keys-filter-platform-openai]').trigger('click')
+    expect(w.findAll('li')).toHaveLength(1)
+    expect(w.get('li').text()).toContain('k2')
+
+    await w.get('[data-testid=keys-filter-platform-all]').trigger('click')
+    await w.get('[data-testid=keys-filter-search]').setValue('k4')
+    expect(w.findAll('li')).toHaveLength(1)
+    expect(w.get('li').text()).toContain('k4')
+
+    await w.get('[data-testid=keys-filter-search]').setValue('nonexistent')
+    expect(w.find('[data-testid=keys-filter-empty]').exists()).toBe(true)
+    await w.get('[data-testid=keys-filter-reset]').trigger('click')
+    expect(w.findAll('li')).toHaveLength(4)
+  })
+
+  it('filters out inactive and expired keys when hide-inactive is checked on >5 keys', async () => {
+    const items = [
+      key(1, normal),
+      key(2, normal),
+      key(3, normal),
+      key(4, normal),
+      { ...key(5, normal), status: 'inactive' } as ApiKey,
+      { ...key(6, normal), expired: true } as ApiKey
+    ]
+    api.list.mockResolvedValue({ items, page: 1, pages: 1, total: items.length })
+    api.available.mockResolvedValue([normal])
+    api.rates.mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: true, ConnectPanel: true } } })
+    await flushPromises()
+    expect(w.find('[data-testid=keys-filters]').exists()).toBe(true)
+    expect(w.find('[data-testid=keys-filter-platforms]').exists()).toBe(false)
+    expect(w.findAll('li')).toHaveLength(6)
+    await w.get('[data-testid=keys-filter-hide-inactive]').setValue(true)
+    expect(w.findAll('li')).toHaveLength(4)
   })
 })

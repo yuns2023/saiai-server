@@ -5,7 +5,7 @@ import { useAppStore } from '@/stores/app'
 import Icon from './Icon.vue'
 
 /** guard: checked at click time; returning false copies nothing (e.g. a one-time command that just expired). */
-const props = defineProps<{ value: string; label?: string; small?: boolean; guard?: () => boolean }>()
+const props = defineProps<{ value: string; label?: string; small?: boolean; primary?: boolean; guard?: () => boolean }>()
 const { t } = useI18n()
 const app = useAppStore()
 const copied = ref(false)
@@ -44,8 +44,8 @@ async function copy(): Promise<void> {
 </script>
 
 <template>
-  <button type="button" class="btn btn-line" :class="small && 'btn-sm'" @click="copy">
-    <Icon :name="copied ? 'check' : 'copy'" :size="small ? 14 : 16" :class="copied && 'text-ok'" />
+  <button type="button" class="btn" :class="[primary ? 'btn-primary' : 'btn-line', small && 'btn-sm']" @click="copy">
+    <Icon :name="copied ? 'check' : 'copy'" :size="small ? 14 : 16" :class="copied && !primary && 'text-ok'" />
     <span>{{ copied ? t('common.copied') : (label ?? t('common.copy')) }}</span>
   </button>
 </template>

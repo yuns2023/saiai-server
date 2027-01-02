@@ -66,32 +66,34 @@ async function mountOverview(opts: { keys?: ApiKey[]; total?: number; me?: Parti
 const linkTo = (w: Awaited<ReturnType<typeof mountOverview>>, sel: string) => w.get(sel).findComponent(RouterLinkStub).props('to')
 
 describe('Overview first-run steps', () => {
-  it('balance 0: top up, then create a key, then the install command; each step links to its page', async () => {
+  it('balance 0: top up, then create a key, then plain-text install guidance (no dead /keys link)', async () => {
     const w = await mountOverview({ me: { balance: 0 } })
     const steps = [1, 2, 3].map((n) => w.get(`[data-testid=overview-step-${n}]`))
     expect(steps.map((s) => s.text())).toEqual([
-      '1充值。 去充值',
-      '2新建 API Key。 新建 Key',
-      '3复制安装命令，在终端运行一次，然后按提示启动对应工具。 去接入'
+      '1充值余额 去充值',
+      '2创建 API Key 新建 Key',
+      '3复制安装命令，在终端运行一次，然后按提示启动对应工具。'
     ])
     expect(linkTo(w, '[data-testid=overview-step-1]')).toBe('/billing')
     expect(linkTo(w, '[data-testid=overview-step-2]')).toEqual({ path: '/keys', query: { new: '1' } })
-    expect(linkTo(w, '[data-testid=overview-step-3]')).toBe('/keys')
+    expect(w.get('[data-testid=overview-step-3]').findComponent(RouterLinkStub).exists()).toBe(false)
   })
 
   it('English steps in the same order', async () => {
     const w = await mountOverview({ locale: 'en', me: { balance: 0 } })
-    expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up.')
-    expect(w.get('[data-testid=overview-step-2]').text()).toContain('Create an API key.')
+    expect(w.get('[data-testid=overview-step-1]').text()).toContain('Top up your balance')
+    expect(w.get('[data-testid=overview-step-2]').text()).toContain('Create an API key')
     expect(w.get('[data-testid=overview-step-3]').text()).toContain('Copy the install command, run it once in a terminal, then launch your tool.')
+    expect(w.get('[data-testid=overview-step-3]').findComponent(RouterLinkStub).exists()).toBe(false)
   })
 
   it('credit on hand (the sign-up $1 included): no top-up step, two steps, the balance said under them with a top-up link', async () => {
     const w = await mountOverview({ me: { balance: 1 } })
     expect(w.get('[data-testid=overview-first-run] h2').text()).toBe('两步开始使用')
-    expect(w.get('[data-testid=overview-step-1]').text()).toBe('1新建 API Key。 新建 Key')
+    expect(w.get('[data-testid=overview-step-1]').text()).toBe('1创建 API Key 新建 Key')
     expect(linkTo(w, '[data-testid=overview-step-1]')).toEqual({ path: '/keys', query: { new: '1' } })
-    expect(w.get('[data-testid=overview-step-2]').text()).toContain('去接入')
+    expect(w.get('[data-testid=overview-step-2]').text()).toBe('2复制安装命令，在终端运行一次，然后按提示启动对应工具。')
+    expect(w.get('[data-testid=overview-step-2]').findComponent(RouterLinkStub).exists()).toBe(false)
     expect(w.find('[data-testid=overview-step-3]').exists()).toBe(false)
     expect(w.get('[data-testid=overview-first-run-credit]').text()).toBe('当前余额 $1.00。 去充值')
     expect(linkTo(w, '[data-testid=overview-first-run-credit]')).toBe('/billing')
@@ -108,11 +110,11 @@ describe('Overview first-run steps', () => {
 
   it('a balance read that failed or was not adopted keeps the top-up step (unknown is never credit)', async () => {
     const failed = await mountOverview({ me: 'fail', stored: { balance: 5 } })
-    expect(failed.get('[data-testid=overview-step-1]').text()).toContain('充值。')
+    expect(failed.get('[data-testid=overview-step-1]').text()).toContain('充值余额')
     expect(failed.find('[data-testid=overview-first-run-credit]').exists()).toBe(false)
     failed.unmount()
     const negative = await mountOverview({ me: { balance: -0.5 } })
-    expect(negative.get('[data-testid=overview-step-1]').text()).toContain('充值。')
+    expect(negative.get('[data-testid=overview-step-1]').text()).toContain('充值余额')
     expect(negative.find('[data-testid=overview-first-run-credit]').exists()).toBe(false)
   })
 
@@ -275,7 +277,8 @@ describe('Overview first paint (audit P2-11)', () => {
     await flushPromises()
     expect(w.find('[data-testid=overview-loading]').exists()).toBe(false)
     expect(w.find('[data-testid=overview-first-run]').exists()).toBe(true)
-    expect(w.find('[data-testid=overview-recent]').exists()).toBe(true)
+    // First-run with no historical requests hides the empty recent-requests block.
+    expect(w.find('[data-testid=overview-recent]').exists()).toBe(false)
   })
 
   it('a later round (a key changed elsewhere) keeps the page instead of the placeholder', async () => {

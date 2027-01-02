@@ -96,7 +96,7 @@ describe('KeyForm: the default view asks only name, plan and max price', () => {
     expect((input.element as HTMLInputElement).value).toBe('0.3')
     const described = (input.attributes('aria-describedby') ?? '').split(' ')
     expect(w.get(`#${described[0]}`).text()).toBe(
-      'Only accounts with an owner price at or below your max price serve this key. You are charged the matched price of the account that serves you, not your max price.'
+      'Matches accounts at or below this price; charged at the matched price.'
     )
     expect(w.find('[data-testid=key-cap-range]').exists()).toBe(false)
     // Once shown, the error is tied to the input too.
@@ -158,12 +158,10 @@ describe('KeyForm editing', () => {
     expect((w.get('[data-testid=key-name]').element as HTMLInputElement).value).toBe('')
   })
 
-  it('the collapsed hint does not list expiry when editing (it cannot be changed there)', () => {
+  it('no redundant field-listing hint is rendered beneath the collapsed optional limits toggle', () => {
     const w = mountForm(key())
-    expect(w.text()).toContain('Spending limit, concurrency and IP lists.')
-    expect(w.text()).not.toMatch(/expiry/i)
-    w.unmount()
-    expect(mountForm().text()).toContain('expiry')
+    expect(toggle(w).attributes('aria-expanded')).toBe('false')
+    expect(w.text()).not.toContain('Spending limit, concurrency and IP lists.')
   })
 
   it('the default concurrency (5) alone keeps the limits collapsed', () => {

@@ -49,7 +49,7 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
     expect(options).toContain('T3-自由 · 号主定价：官方价的 20%–60%')
     expect(options).toContain('Claude · 固定价：标准价的 0.8 倍')
     await w.get('input[type=radio][value="7"]').setValue(true)
-    expect(w.get('[data-testid=key-cap]').text()).toContain('只用号主定价不超过最高价的号。扣费按实际用到的号的成交价算，不按最高价算。')
+    expect(w.get('[data-testid=key-cap]').text()).toContain('只匹配不高于此价的号，按实际成交价扣费。')
     // The plan line already says the range: no second range line under the field.
     expect(w.find('[data-testid=key-cap-range]').exists()).toBe(false)
   })
@@ -108,14 +108,14 @@ describe('KeyForm 最高价 (free-price tiers)', () => {
       global: { plugins: [i18n] }
     })
 
-    // Selecting Codex ask tier prefills max 0.4 and validates min 0.10
-    await w.get('input[type=radio][value="17"]').setValue(true)
+    // Switching to Codex platform selects its ask tier, prefills max 0.4, and validates min 0.10
+    await w.get('[data-testid=key-plan-platform-openai]').trigger('click')
     expect((w.get('[data-testid=key-cap-input]').element as HTMLInputElement).value).toBe('0.4')
     await w.get('[data-testid=key-cap-input]').setValue('0.05')
     expect(w.get('[data-testid=key-cap-error]').text()).toBe('最高价不能低于这个套餐的最低价 0.10。')
 
-    // Switching to Grok ask tier updates validation bounds and submits cleanly
-    await w.get('input[type=radio][value="19"]').setValue(true)
+    // Switching to Grok platform updates validation bounds and submits cleanly
+    await w.get('[data-testid=key-plan-platform-grok]').trigger('click')
     await w.get('[data-testid=key-cap-input]').setValue('0.55')
     await w.find('form').trigger('submit')
     const [value] = w.emitted('submit')![0] as [KeyFormValue]

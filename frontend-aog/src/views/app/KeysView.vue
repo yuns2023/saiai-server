@@ -15,7 +15,7 @@ import { intlLocale } from '@/i18n'
 import { dateOnly, maskKey, money, moneySmart, shortTime } from '@/lib/format'
 import { allCurrentShared, groupLabel, groupRateText, isHostedGroup } from '@/lib/hosted'
 import { askPercent, capBelowMin, groupAskRange, isAskGroup, keyMarketErrorText } from '@/lib/market'
-import { allowedGroups, isAllowedPlatform, PLATFORM_META, type SupportedPlatform } from '@/lib/platforms'
+import { allowedGroups, isAllowedPlatform, isSupportedPlatform, PLATFORM_META, PLATFORM_ORDER, type SupportedPlatform } from '@/lib/platforms'
 import { modelRateShort } from '@/lib/modelRates'
 import { isResaleKey, RESALE_RATE_MAX, RESALE_RATE_MIN, resaleRateText } from '@/lib/resale'
 import { KEY_NAME_MAX } from '@/lib/textLength'
@@ -85,6 +85,47 @@ function keyPlatform(k: ApiKey): SupportedPlatform | null {
 function keyPlatformBadge(k: ApiKey): string {
   const p = keyPlatform(k)
   return p ? PLATFORM_META[p].badge : ''
+}
+
+const distinctKeyPlatforms = computed<SupportedPlatform[]>(() =>
+  PLATFORM_ORDER.filter((p) => keys.value.some((k) => keyPlatform(k) === p))
+)
+const availablePlatformCount = computed(
+  () => new Set(groups.value.map((g) => g.platform).filter(isSupportedPlatform)).size
+)
+/** Show the plain-text platform prefix when multiple platforms exist or the key is on a non-default platform. */
+function showPlatformPrefix(k: ApiKey): boolean {
+  const p = keyPlatform(k)
+  if (!p) return false
+  return distinctKeyPlatforms.value.length >= 2 || availablePlatformCount.value >= 2 || p !== 'anthropic'
+}
+
+const platformFilter = ref<'all' | SupportedPlatform>('all')
+const searchQuery = ref('')
+const hideInactive = ref(false)
+watch(distinctKeyPlatforms, (list) => {
+  if (platformFilter.value !== 'all' && !list.includes(platformFilter.value)) {
+    platformFilter.value = 'all'
+  }
+})
+const showFilters = computed(
+  () => !loading.value && !failed.value && !listEmpty.value && (distinctKeyPlatforms.value.length >= 2 || keys.value.length > 5 || total.value > 5)
+)
+const hasActiveFilters = computed(() => platformFilter.value !== 'all' || searchQuery.value.length > 0 || hideInactive.value)
+const filteredKeys = computed(() => {
+  if (!hasActiveFilters.value) return keys.value
+  const q = searchQuery.value.toLowerCase()
+  return keys.value.filter((k) => {
+    if (platformFilter.value !== 'all' && keyPlatform(k) !== platformFilter.value) return false
+    if (hideInactive.value && (k.status === 'inactive' || keyExpired(k))) return false
+    if (q && !(k.name ?? '').toLowerCase().includes(q)) return false
+    return true
+  })
+})
+function resetFilters(): void {
+  platformFilter.value = 'all'
+  searchQuery.value = ''
+  hideInactive.value = false
 }
 
 /** Group rate, or the hosting fee for hosted groups (the key's group may omit the flag; the group list has it). */
@@ -674,7 +715,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h1 id="keys-title" class="text-lg font-semibold tracking-tight">{{ t('keys.title') }}</h1>
-        <p class="mt-1 text-sm text-ink-2">{{ t('keys.lead') }}</p>
+        <p v-if="listEmpty" class="mt-1 text-sm text-ink-2">{{ t('keys.lead') }}</p>
       </div>
       <!-- An empty list has its own 新建 Key button below: one is enough. -->
       <button v-if="!creating && !listEmpty" type="button" class="btn btn-primary" :disabled="loading || !groups.length" @click="creating = true">
@@ -728,99 +769,148 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
         </button>
       </div>
 
-      <ul v-else class="border-t border-rule-strong">
-        <li v-for="k in keys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
-          <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(9rem,1.2fr)_minmax(14rem,2fr)_minmax(9rem,1fr)_auto] md:items-center">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate font-medium">{{ k.name }}</span>
-                <span
-                  v-if="keyPlatformBadge(k)"
-                  class="inline-flex h-5 shrink-0 items-center rounded-[3px] border border-rule bg-shell px-1.5 text-2xs leading-none text-ink-2"
-                  :data-platform="keyPlatform(k)"
-                  data-testid="key-platform-badge"
-                >{{ keyPlatformBadge(k) }}</span>
-                <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
+      <template v-else>
+        <div v-if="showFilters" class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="keys-filters">
+          <div
+            v-if="distinctKeyPlatforms.length >= 2"
+            role="group"
+            :aria-label="t('keys.filterPlatform')"
+            class="inline-flex flex-wrap rounded border border-field-line p-0.5"
+            data-testid="keys-filter-platforms"
+          >
+            <button
+              type="button"
+              class="touch-target h-7 rounded-[3px] px-2.5 text-xs transition-colors duration-150"
+              :class="platformFilter === 'all' ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="platformFilter === 'all'"
+              data-testid="keys-filter-platform-all"
+              @click="platformFilter = 'all'"
+            >
+              {{ t('keys.filterAll') }}
+            </button>
+            <button
+              v-for="p in distinctKeyPlatforms"
+              :key="p"
+              type="button"
+              class="touch-target h-7 rounded-[3px] px-2.5 text-xs transition-colors duration-150"
+              :class="platformFilter === p ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="platformFilter === p"
+              :data-testid="`keys-filter-platform-${p}`"
+              @click="platformFilter = p"
+            >
+              {{ PLATFORM_META[p].badge }}
+            </button>
+          </div>
+          <input
+            v-model.trim="searchQuery"
+            type="search"
+            class="field h-8 w-44 text-xs"
+            :placeholder="t('keys.filterSearchPlaceholder')"
+            :aria-label="t('keys.filterSearchPlaceholder')"
+            data-testid="keys-filter-search"
+          />
+          <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+            <input v-model="hideInactive" type="checkbox" data-testid="keys-filter-hide-inactive" />
+            <span>{{ t('keys.filterHideInactive') }}</span>
+          </label>
+        </div>
+
+        <div v-if="!filteredKeys.length" class="border-y border-rule py-8 text-center text-sm text-ink-2" data-testid="keys-filter-empty">
+          <span>{{ t('keys.filterEmpty') }}</span>
+          <button type="button" class="btn btn-quiet btn-sm ml-1" data-testid="keys-filter-reset" @click="resetFilters">{{ t('keys.filterReset') }}</button>
+        </div>
+
+        <ul v-else class="border-t border-rule-strong">
+          <li v-for="k in filteredKeys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
+            <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_minmax(11rem,auto)_auto] md:items-center">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate font-medium">{{ k.name }}</span>
+                  <span v-for="tag in statusTags(k)" :key="tag.id" class="tag" :class="tag.cls" :data-testid="`key-tag-${tag.id}`">{{ tag.text }}</span>
+                </div>
+                <div class="mt-0.5 text-xs text-ink-3">
+                  <template v-if="showPlatformPrefix(k)">
+                    <span class="font-medium text-ink-2" :data-platform="keyPlatform(k)" data-testid="key-platform-badge">{{ keyPlatformBadge(k) }}</span>
+                    <template v-if="k.group_id != null"> · </template>
+                  </template>
+                  <span data-testid="key-group-name">{{ k.group_id == null ? '—' : keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
+                  <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
+                  <template v-if="keySupported(k) && keyOnAsk(k)">
+                    · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
+                  </template>
+                  <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
+                  <template v-if="isResaleKey(k)"> · <span data-testid="key-resale-meta">{{ t('keys.resale.rowMeta', { rate: resaleRateText(k.resale_rate) }) }}</span></template>
+                </div>
+                <div class="mt-1 min-w-0">
+                  <code v-if="!revealed.has(k.id)" class="block min-w-0 truncate font-mono text-xs text-ink-3" data-testid="key-masked">{{ maskKey(k.key) }}</code>
+                  <template v-else>
+                    <code class="block min-w-0 break-all font-mono text-xs text-ink" data-testid="key-full">{{ k.key }}</code>
+                    <i18n-t keypath="keyMenu.fullKeyNote" tag="p" scope="global" class="mt-1 text-xs text-ink-3" data-testid="key-full-note">
+                      <template #lookup><RouterLink to="/key-usage">{{ t('keyMenu.lookup') }}</RouterLink></template>
+                      <template #connect>{{ t('keys.connect') }}</template>
+                    </i18n-t>
+                  </template>
+                </div>
+                <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
+                  {{ t('keys.allShared', { n: allShared }) }} ·
+                  <RouterLink :to="{ path: '/hosted', query: { tab: 'accounts' } }" data-testid="key-all-shared-link">{{ t('keys.viewAccounts') }}</RouterLink>
+                </p>
               </div>
-              <div class="mt-0.5 text-xs text-ink-3">
-                <span data-testid="key-group-name">{{ k.group_id == null ? '—' : keySupported(k) ? keyGroupName(k) : t('keys.otherGroup') }}</span>
-                <template v-if="keyGroup(k)"> · <span data-testid="key-group-rate">{{ keyRateText(keyGroup(k)!) }}</span></template>
-                <template v-if="keySupported(k) && keyOnAsk(k)">
-                  · <span data-testid="key-cap-shown" :class="capText(k).bad && 'text-seal'">{{ capText(k).text }}</span>
-                </template>
-                <template v-if="keySupported(k) && keyModelRates(k)"> · <span data-testid="key-model-rate">{{ keyModelRates(k) }}</span></template>
-                <template v-if="isResaleKey(k)"> · <span data-testid="key-resale-meta">{{ t('keys.resale.rowMeta', { rate: resaleRateText(k.resale_rate) }) }}</span></template>
+
+              <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
+                <div class="flex gap-1.5">
+                  <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
+                  <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
+                </div>
+                <div class="flex gap-1.5">
+                  <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>
+                  <dd class="num">{{ k.last_used_at ? shortTime(k.last_used_at, intlLocale()) : t('keys.never') }}</dd>
+                </div>
+                <div v-if="k.expires_at" class="flex gap-1.5">
+                  <dt class="text-ink-3">{{ t('keys.expires') }}</dt>
+                  <dd class="num">{{ dateOnly(k.expires_at, intlLocale()) }}</dd>
+                </div>
+              </dl>
+
+              <div class="flex flex-wrap items-center gap-1 md:justify-end">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="connectPrimary(k) ? 'btn-primary' : 'btn-line'"
+                  :aria-expanded="connecting === k.id"
+                  :disabled="!!connectOff(k) && connecting !== k.id"
+                  :title="connectOff(k) || undefined"
+                  :aria-describedby="connectOff(k) ? `key-connect-off-${k.id}` : undefined"
+                  :data-testid="`key-connect-${k.id}`"
+                  @click="openRow('connect', k.id)"
+                >
+                  {{ t('keys.connect') }}
+                  <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
+                </button>
+                <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
+                <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
+                <p v-if="connectOff(k)" :id="`key-connect-off-${k.id}`" class="w-0 min-w-full text-xs text-ink-3 md:text-right" :data-testid="`key-connect-off-${k.id}`">{{ connectOff(k) }}</p>
               </div>
-              <p v-if="allShared !== null && keyOnHosted(k)" class="mt-1 text-xs text-warn" data-testid="key-all-shared">
-                {{ t('keys.allShared', { n: allShared }) }} ·
-                <RouterLink :to="{ path: '/hosted', query: { tab: 'accounts' } }" data-testid="key-all-shared-link">{{ t('keys.viewAccounts') }}</RouterLink>
-              </p>
             </div>
 
-            <div class="min-w-0">
-              <code v-if="!revealed.has(k.id)" class="block min-w-0 truncate font-mono text-xs text-ink-2" data-testid="key-masked">{{ maskKey(k.key) }}</code>
-              <template v-else>
-                <code class="block min-w-0 break-all font-mono text-xs text-ink" data-testid="key-full">{{ k.key }}</code>
-                <i18n-t keypath="keyMenu.fullKeyNote" tag="p" scope="global" class="mt-1 text-xs text-ink-3" data-testid="key-full-note">
-                  <template #lookup><RouterLink to="/key-usage">{{ t('keyMenu.lookup') }}</RouterLink></template>
-                  <template #connect>{{ t('keys.connect') }}</template>
-                </i18n-t>
-              </template>
+            <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
+              <ConnectPanel
+                :api-key="k.key"
+                :api-key-id="k.id"
+                :platform="keyPlatform(k)"
+                :supported="keySupported(k)"
+                :key-expired="keyExpired(k)"
+                :key-disabled="k.status === 'inactive'"
+                :just-created="justCreated === k.id"
+                :spends-wallet="keyUsesWallet(k)"
+              />
             </div>
-
-            <dl class="grid grid-cols-2 gap-x-4 text-xs md:block md:space-y-0.5">
-              <div class="flex gap-1.5">
-                <dt class="shrink-0 text-ink-3">{{ t('keys.used') }}</dt>
-                <dd class="num" data-testid="key-used">{{ moneySmart(k.quota_used) }}<template v-if="k.quota"> / {{ money(k.quota, 2) }}</template><span v-if="isResaleKey(k)" class="text-ink-3" data-testid="key-used-buyer">{{ t('keys.resale.usedBuyer') }}</span></dd>
-              </div>
-              <div class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.lastUsed') }}</dt>
-                <dd class="num">{{ k.last_used_at ? shortTime(k.last_used_at, intlLocale()) : t('keys.never') }}</dd>
-              </div>
-              <div v-if="k.expires_at" class="flex gap-1.5">
-                <dt class="text-ink-3">{{ t('keys.expires') }}</dt>
-                <dd class="num">{{ dateOnly(k.expires_at, intlLocale()) }}</dd>
-              </div>
-            </dl>
-
-            <div class="flex flex-wrap items-center gap-1 md:justify-end">
-              <button
-                type="button"
-                class="btn btn-sm"
-                :class="connectPrimary(k) ? 'btn-primary' : 'btn-line'"
-                :aria-expanded="connecting === k.id"
-                :disabled="!!connectOff(k) && connecting !== k.id"
-                :title="connectOff(k) || undefined"
-                :aria-describedby="connectOff(k) ? `key-connect-off-${k.id}` : undefined"
-                :data-testid="`key-connect-${k.id}`"
-                @click="openRow('connect', k.id)"
-              >
-                {{ t('keys.connect') }}
-                <Icon name="chevronDown" :size="14" class="transition-transform" :class="connecting === k.id && 'rotate-180'" />
-              </button>
-              <button type="button" class="btn btn-quiet btn-sm" :aria-expanded="editing === k.id" @click="openRow('edit', k.id)">{{ t('common.edit') }}</button>
-              <KeyMoreMenu :api-key="k" :revealed="revealed.has(k.id)" @reveal="reveal(k.id)" @toggle="toggle(k)" @delete="toDelete = k" />
-              <p v-if="connectOff(k)" :id="`key-connect-off-${k.id}`" class="w-0 min-w-full text-xs text-ink-3 md:text-right" :data-testid="`key-connect-off-${k.id}`">{{ connectOff(k) }}</p>
+            <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
+              <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" :platform-visibility="app.platformVisibility" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
             </div>
-          </div>
-
-          <div v-if="connecting === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <ConnectPanel
-              :api-key="k.key"
-              :api-key-id="k.id"
-              :platform="keyPlatform(k)"
-              :supported="keySupported(k)"
-              :key-expired="keyExpired(k)"
-              :key-disabled="k.status === 'inactive'"
-              :just-created="justCreated === k.id"
-              :spends-wallet="keyUsesWallet(k)"
-            />
-          </div>
-          <div v-if="editing === k.id" class="border-t border-rule-soft pb-6 pt-4">
-            <KeyForm :groups="groups" :rates="rates" :initial="k" :busy="busy" :error="editError" :resale-enabled="resaleOn" :resale-hold="app.resaleHold" :user-discount="userDiscount" :platform-visibility="app.platformVisibility" @recheck-resale="app.recheckResale" @submit="save(k, $event)" @cancel="editing = null; editError = null" />
-          </div>
-        </li>
-      </ul>
+          </li>
+        </ul>
+      </template>
       <Pager v-if="!loading && total > 0" :page="page" :pages="pages" :total="total" @go="goPage" />
     </div>
 
