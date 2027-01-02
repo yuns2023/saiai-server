@@ -25,5 +25,8 @@ describe('ToastHost', () => {
     expect(texts.map((x) => x.text())).toEqual(['这个号的共享设置有问题。到 Telegram 群找管理员。', '没有成功，请再试一次。', '当前没有可用的套餐。'])
     expect(texts[0].get('a').attributes('href')).toBe('https://t.me/+group')
     expect(texts[1].find('a').exists()).toBe(false)
+    // Error toasts use role="alert"; non-error toasts keep role="status".
+    expect(w.findAll('[role=alert]')).toHaveLength(2)
+    expect(w.findAll('[role=status]')).toHaveLength(1)
   })
 })

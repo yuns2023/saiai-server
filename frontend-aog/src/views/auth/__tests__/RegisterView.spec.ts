@@ -56,4 +56,29 @@ describe('RegisterView', () => {
     // No invitation code asked for: nothing to say.
     expect(mountRegister({ community_url: url }).find('[data-testid=community-register]').exists()).toBe(false)
   })
+
+  it('waits until blur (or full confirm length) before marking fields invalid, with an inline email error', async () => {
+    const w = mountRegister()
+    const email = w.get('[data-testid=register-email]')
+    const [pw, confirm] = w.findAll('input[type=password]')
+
+    // Typing the first character does not immediately turn the field red.
+    await email.setValue('a')
+    expect(email.attributes('aria-invalid')).toBeUndefined()
+    expect(w.find('[data-testid=register-email-error]').exists()).toBe(false)
+    await email.trigger('blur')
+    expect(email.attributes('aria-invalid')).toBe('true')
+    expect(w.get('[data-testid=register-email-error]').text()).toBe('This email address is not valid.')
+
+    await pw.setValue('1')
+    expect(pw.attributes('aria-invalid')).toBeUndefined()
+    await pw.trigger('blur')
+    expect(pw.attributes('aria-invalid')).toBe('true')
+
+    await pw.setValue('secret1')
+    await confirm.setValue('s')
+    expect(confirm.attributes('aria-invalid')).toBeUndefined()
+    await confirm.setValue('secret2')
+    expect(confirm.attributes('aria-invalid')).toBe('true')
+  })
 })

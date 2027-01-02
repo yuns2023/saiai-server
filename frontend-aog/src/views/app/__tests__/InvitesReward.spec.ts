@@ -71,11 +71,10 @@ async function mountView(over: Partial<UserInviteOverview>, locale: 'zh' | 'en' 
 describe('InvitesView invite reward', () => {
   beforeEach(() => api.overview.mockReset())
 
-  it('states the rule with the server values and the count in the window', async () => {
+  it('states the rule with the server values and places the log footnote below the list', async () => {
     const w = await mountView({})
-    expect(w.find('[data-testid=invite-reward-rule]').text()).toBe(
-      '好友累计用掉 $0.5 后，你们各得 $1；每 30 天最多 10 次。 按结算时仍保留的用量记录计算；记录缺失或过期可能推迟发放，也可能不发。'
-    )
+    expect(w.find('[data-testid=invite-reward-rule]').text()).toBe('好友累计用掉 $0.5 后，你们各得 $1；每 30 天最多 10 次。')
+    expect(w.find('[data-testid=invite-reward-logs]').text()).toBe('按结算时仍保留的用量记录计算；记录缺失或过期可能推迟发放，也可能不发。')
     // Received (9) and slots used (10, an inactive-inviter settlement included) are different numbers.
     expect(w.find('[data-testid=invite-reward-used]').text()).toBe('近 30 天已得奖励 9 次；名额已用 10 / 10')
   })
@@ -83,7 +82,7 @@ describe('InvitesView invite reward', () => {
   it('uses whatever the server sends', async () => {
     const w = await mountView({ reward: { ...reward, amount_usd: 2.5, threshold_usd: 1, inviter_cap: 3 } }, 'en')
     expect(w.find('[data-testid=invite-reward-rule]').text()).toContain('When a friend you invited has used $1, you both get $2.5. Up to 3 times every 30 days.')
-    expect(w.find('[data-testid=invite-reward-rule]').text()).toContain('missing or expired records can delay it or mean it is never paid')
+    expect(w.find('[data-testid=invite-reward-logs]').text()).toContain('missing or expired records can delay it or mean it is never paid')
   })
 
   it('open registration (production today): no promise for new invites, a plain note instead; existing links keep their states', async () => {

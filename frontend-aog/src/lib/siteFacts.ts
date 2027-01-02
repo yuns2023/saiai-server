@@ -49,4 +49,4 @@ export const FABLE_RATE_MULTIPLIER = 2.5
 export const PAYOUT_MIN_USD = 10
 
 /** Date the public Terms were last revised (ISO, shown as-is). */
-export const TERMS_LAST_UPDATED = '2026-12-09'
+export const TERMS_LAST_UPDATED = '2027-01-02'

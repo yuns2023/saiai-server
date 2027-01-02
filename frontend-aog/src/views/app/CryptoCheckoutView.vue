@@ -101,6 +101,20 @@ const title = computed(() => {
 })
 /** "30.00 USDT", not "$30.00 USDT": one unit in the pay-to line. */
 const sendAmount = computed(() => usd(order.value?.amount).replace(/^\$/, ''))
+const remainingAmount = computed(() => (remaining.value ? usd(remaining.value).replace(/^\$/, '') : ''))
+/** True when any transfer is already received, confirming, credited, or unknown (fail closed on missing received_amount). */
+const hasAnyPayment = computed(() => {
+  const o = order.value
+  if (!o) return false
+  const got = toUnits(o.received_amount)
+  const conf = toUnits(o.confirming_amount)
+  const cred = toUnits(o.credited_amount)
+  return got === null || got > 0n || (conf !== null && conf > 0n) || (cred !== null && cred > 0n)
+})
+const canCopyFullAmount = computed(() => addressOk.value && !settled.value && !stale.value && !hasAnyPayment.value)
+const canCopyRemaining = computed(
+  () => !!remainingAmount.value && !settled.value && hasAnyPayment.value && !isPositive(order.value?.confirming_amount)
+)
 /**
  * Paid or expired: nothing more is asked of the visitor, so the address, QR code and notes fold away behind one
  * line (late transfers are still credited, so the address stays one click away).
@@ -277,11 +291,14 @@ onUnmounted(() => {
       <div class="rule-double mt-5 flex flex-wrap items-end justify-between gap-6 pb-5">
         <div>
           <div class="label">{{ t('crypto.payAmount') }}</div>
-          <div class="num mt-1 text-figure font-semibold leading-none tracking-tight" data-testid="crypto-amount">{{ usd(order.amount) }}</div>
+          <div class="mt-1 flex flex-wrap items-center gap-2.5">
+            <div class="num text-figure font-semibold leading-none tracking-tight" data-testid="crypto-amount">{{ usd(order.amount) }}</div>
+            <CopyButton v-if="canCopyFullAmount" :value="sendAmount" small data-testid="crypto-copy-amount" />
+          </div>
           <div class="mt-2 text-sm text-ink-2">{{ order.asset }} · {{ networkLabel }}</div>
         </div>
-        <div class="flex items-end gap-5">
-          <SealStamp v-if="creditedFull" class="hidden sm:block" :text="t('billing.seal')" :sub="dateOnly(lastCreditedAt, intlLocale())" />
+        <div class="flex items-end gap-4 sm:gap-5">
+          <SealStamp v-if="creditedFull" class="w-16 shrink-0 sm:w-24 [&_svg]:h-auto [&_svg]:w-full" :text="t('billing.seal')" :sub="dateOnly(lastCreditedAt, intlLocale())" />
           <div class="text-right">
             <span class="tag" :class="orderTag(displayStatus)" data-testid="crypto-status">{{ t(`crypto.orderStatus_${displayStatus}`) }}</span>
             <template v-if="!pastDeadline">
@@ -328,7 +345,7 @@ onUnmounted(() => {
             <div class="label mt-4">{{ t('crypto.address') }}</div>
             <div class="mt-1 flex flex-wrap items-start gap-2 sm:flex-nowrap">
               <code class="min-w-0 flex-1 break-all rounded border border-rule bg-shell px-3 py-2 font-mono text-sm leading-6 text-ink" data-testid="crypto-address">{{ order.address }}</code>
-              <CopyButton :value="order.address" class="h-10 shrink-0" />
+              <CopyButton :value="order.address" class="h-10 shrink-0" data-testid="crypto-copy-address" />
             </div>
             <a v-if="addressUrl" :href="addressUrl" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex items-center gap-1 text-sm">
               {{ t('crypto.viewAddress') }} <Icon name="external" :size="14" />
@@ -338,19 +355,10 @@ onUnmounted(() => {
               <div v-else class="skeleton h-[200px] w-[200px]" />
             </div>
 
-            <div class="mt-5 rounded border border-seal/40 bg-seal-wash px-3 py-2.5 text-sm" role="note" data-testid="crypto-warning">
-              <p class="font-semibold text-seal">{{ t('crypto.warnTitle', { assets: acceptedAssets, network: networkLabel }) }}</p>
+            <div class="mt-5 rounded border border-warn/40 bg-warn-wash px-3 py-2.5 text-sm" role="note" data-testid="crypto-warning">
+              <p class="font-semibold text-warn">{{ t('crypto.warnTitle', { assets: acceptedAssets, network: networkLabel }) }}</p>
               <p class="mt-0.5 text-ink">{{ t('crypto.warnBody') }}</p>
             </div>
-
-            <h3 class="mt-6 text-sm font-medium">{{ t('crypto.noteTitle') }}</h3>
-            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
-              <li>{{ t('crypto.notePartial') }}</li>
-              <li>
-                {{ net ? t('crypto.noteFinality', { network: networkLabel, n: net.finality_hint_minutes }) : t('crypto.noteFinalityGeneric') }}
-              </li>
-              <li>{{ t('crypto.noteAddress', { network: networkLabel }) }}</li>
-            </ul>
           </section>
 
           <div class="hidden lg:block">
@@ -360,8 +368,8 @@ onUnmounted(() => {
         </div>
       </template>
 
-      <!-- Progress: two states and the gap (还差); "received on chain" only when it is not all credited yet. -->
-      <section class="mt-12" aria-labelledby="progress-title">
+      <!-- Progress: right below address/QR so live confirmation stays in view -->
+      <section class="mt-10" aria-labelledby="progress-title">
         <h2 id="progress-title" class="text-md font-semibold">{{ t('crypto.progress') }}</h2>
         <dl class="mt-3 border-t border-rule-strong text-sm" data-testid="crypto-progress">
           <div class="flex items-baseline justify-between gap-4 border-b border-rule-soft py-2.5">
@@ -378,9 +386,24 @@ onUnmounted(() => {
           </div>
         </dl>
         <p v-if="paidFull" class="mt-3 text-sm text-ok" data-testid="crypto-paid-full">{{ t('crypto.paidFull') }}</p>
-        <p v-else-if="remaining" class="mt-3 text-sm text-ink-2" data-testid="crypto-remaining">{{ t('crypto.remaining', { amount: usd(remaining) }) }}</p>
+        <p v-else-if="remaining" class="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2" data-testid="crypto-remaining">
+          <span>{{ t('crypto.remaining', { amount: usd(remaining) }) }}</span>
+          <CopyButton v-if="canCopyRemaining" :value="remainingAmount" small data-testid="crypto-copy-remaining" />
+        </p>
         <p v-if="hasHeld" class="mt-2 text-sm text-warn" role="status" data-testid="crypto-held">{{ t('crypto.heldNote') }}</p>
         <p v-if="hasOrphaned" class="mt-2 text-sm text-ink-3">{{ t('crypto.orphanedNote') }}</p>
+      </section>
+
+      <!-- Notes (placed below live progress; folded together with address when settled) -->
+      <section v-if="addressOk" v-show="!settled || addressOpen" class="mt-10" aria-labelledby="notes-title" data-testid="crypto-notes">
+        <h2 id="notes-title" class="text-sm font-medium">{{ t('crypto.noteTitle') }}</h2>
+        <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-2">
+          <li>{{ t('crypto.notePartial') }}</li>
+          <li>
+            {{ net ? t('crypto.noteFinality', { network: networkLabel, n: net.finality_hint_minutes }) : t('crypto.noteFinalityGeneric') }}
+          </li>
+          <li>{{ t('crypto.noteAddress', { network: networkLabel }) }}</li>
+        </ul>
       </section>
 
       <!-- Inflows -->

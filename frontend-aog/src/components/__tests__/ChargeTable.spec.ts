@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import ChargeTable from '../ChargeTable.vue'
+import CopyButton from '../CopyButton.vue'
 import type { UsageLog } from '@/types'
 
 function row(over: Partial<UsageLog>): UsageLog {
@@ -18,8 +20,10 @@ function row(over: Partial<UsageLog>): UsageLog {
 }
 
 async function mountOpen(r: UsageLog) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
   i18n.global.locale.value = 'zh'
-  const w = mount(ChargeTable, { props: { rows: [r] }, global: { plugins: [i18n] } })
+  const w = mount(ChargeTable, { props: { rows: [r] }, global: { plugins: [pinia, i18n] } })
   await w.find('tbody tr').trigger('click')
   return w
 }
@@ -95,5 +99,12 @@ describe('ChargeTable breakdown', () => {
 
   it('labels subscription charges as subscription usage', async () => {
     expect(await line(row({ billing_type: 1 }), '订阅用量')).toBe('$0.0036')
+  })
+
+  it('offers a copy button for request_id in the expanded breakdown', async () => {
+    const w = await mountOpen(row({ request_id: 'req-abc-123' }))
+    const copy = w.findComponent(CopyButton)
+    expect(copy.exists()).toBe(true)
+    expect(copy.props('value')).toBe('req-abc-123')
   })
 })

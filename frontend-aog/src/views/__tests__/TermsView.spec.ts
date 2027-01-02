@@ -68,13 +68,17 @@ describe('TermsView', () => {
     expect(mountTerms().find('main').text()).not.toMatch(/unchanged/i)
   })
 
-  it('covers official upstream providers rather than Anthropic alone in user terms', () => {
+  it('covers upstream providers across platforms rather than Anthropic alone in both user and owner terms', () => {
     const en = mountTerms().find('main').text()
-    expect(en).toContain('official upstream APIs')
-    expect(en).toContain('official upstream providers')
+    expect(en).toContain('official APIs')
+    expect(en).toContain('upstream providers')
+    expect(en).toContain('The upstream provider may limit or suspend any shared account')
+    expect(en).not.toContain('Anthropic')
     i18n.global.locale.value = 'zh'
     const zh = mountTerms().find('main').text()
-    expect(zh).toContain('对应的官方上游接口')
-    expect(zh).toContain('对应的官方上游服务商')
+    expect(zh).toContain('各家官方接口')
+    expect(zh).toContain('上游服务商')
+    expect(zh).not.toContain('Anthropic')
+    expect(TERMS_LAST_UPDATED).toBe('2027-01-02')
   })
 })

@@ -6,11 +6,19 @@ import Pager from '@/components/Pager.vue'
 import { keysApi, usageApi, type ModelTotals } from '@/api'
 import { intlLocale } from '@/i18n'
 import { compact, count, daysAgo, money, ymd } from '@/lib/format'
+import { platformMeta, visiblePlatforms } from '@/lib/platforms'
+import { useAppStore } from '@/stores/app'
 import type { ApiKey, UsageLog, UsageStatsResponse } from '@/types'
 
 type Range = 'today' | '7d' | '30d' | 'custom'
 
 const { t } = useI18n()
+const app = useAppStore()
+const showKeyPlatform = computed(() => visiblePlatforms(app.platformVisibility).length > 1)
+function keyOptionLabel(k: ApiKey): string {
+  const badge = showKeyPlatform.value ? platformMeta(k.group?.platform)?.badge : null
+  return badge ? `${k.name} (${badge})` : k.name
+}
 const range = ref<Range>('7d')
 const start = ref(ymd(daysAgo(6)))
 const end = ref(ymd(new Date()))
@@ -82,7 +90,6 @@ async function load(withTotals = true): Promise<void> {
   const lGen = ++listGen
   loading.value = true
   failed.value = false
-  if (withTotals) stats.value = null
   const filters = baseFilters()
   try {
     const [list, s] = await Promise.all([
@@ -98,6 +105,7 @@ async function load(withTotals = true): Promise<void> {
   } catch (e) {
     if (fGen !== filterGen || lGen !== listGen) return
     if ((e as { code?: string }).code === 'ERR_CANCELED') return
+    if (withTotals) stats.value = null
     failed.value = true
     loading.value = false
   }
@@ -144,16 +152,15 @@ function go(p: number): void {
 <template>
   <section aria-labelledby="usage-title">
     <h1 id="usage-title" class="text-lg font-semibold tracking-tight">{{ t('usage.title') }}</h1>
-    <p class="mt-1 text-sm text-ink-2">{{ t('charge.rowHint') }}</p>
 
     <!-- Filters -->
     <div class="mt-6 flex flex-wrap items-end gap-x-6 gap-y-3">
-      <div role="group" :aria-label="t('usage.range')" class="flex rounded border border-field-line p-0.5">
+      <div role="group" :aria-label="t('usage.range')" class="flex flex-wrap rounded border border-field-line p-0.5">
         <button
           v-for="r in ranges"
           :key="r.id"
           type="button"
-          class="touch-target h-8 rounded-[3px] px-3 text-sm transition-colors duration-150"
+          class="touch-target h-8 rounded-[3px] px-2.5 text-xs transition-colors duration-150 sm:px-3 sm:text-sm"
           :class="range === r.id ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
           :aria-pressed="range === r.id"
           @click="applyRange(r.id)"
@@ -161,21 +168,21 @@ function go(p: number): void {
           {{ r.label }}
         </button>
       </div>
-      <div v-if="range === 'custom'" class="flex items-end gap-2">
-        <label class="block">
+      <div v-if="range === 'custom'" class="flex flex-wrap items-end gap-2">
+        <label class="block min-w-[9.5rem] flex-1 sm:flex-none">
           <span class="label">{{ t('usage.from') }}</span>
-          <input v-model="start" type="date" class="field num mt-1 h-9 w-[10.5rem]" :max="end" />
+          <input v-model="start" type="date" class="field num mt-1 h-9 w-full sm:w-[10.5rem]" :max="end" />
         </label>
-        <label class="block">
+        <label class="block min-w-[9.5rem] flex-1 sm:flex-none">
           <span class="label">{{ t('usage.to') }}</span>
-          <input v-model="end" type="date" class="field num mt-1 h-9 w-[10.5rem]" :min="start" />
+          <input v-model="end" type="date" class="field num mt-1 h-9 w-full sm:w-[10.5rem]" :min="start" />
         </label>
       </div>
       <label class="block">
         <span class="label">{{ t('usage.key') }}</span>
         <select v-model="keyId" class="field mt-1 h-9 w-48">
           <option value="">{{ t('usage.allKeys') }}</option>
-          <option v-for="k in keys" :key="k.id" :value="k.id">{{ k.name }}</option>
+          <option v-for="k in keys" :key="k.id" :value="k.id">{{ keyOptionLabel(k) }}</option>
         </select>
       </label>
       <label class="block">
@@ -189,7 +196,7 @@ function go(p: number): void {
     </div>
 
     <!-- Totals: the statement's closing lines -->
-    <dl class="rule-double mt-6 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-rule-strong py-4 sm:grid-cols-4">
+    <dl class="rule-double mt-6 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-rule-strong py-4 sm:grid-cols-4" :class="loading && totals && 'opacity-60 transition-opacity'">
       <div>
         <dt class="label">{{ t('usage.requests') }}</dt>
         <dd class="num mt-0.5 text-md">{{ totals ? count(totals.requests, intlLocale()) : '—' }}</dd>

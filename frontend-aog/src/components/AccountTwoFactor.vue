@@ -306,7 +306,7 @@ onUnmounted(() => {
 <template>
   <section v-if="visible" class="mt-10" aria-labelledby="totp-title" data-testid="account-totp">
     <h2 id="totp-title" class="text-md font-semibold">{{ t('account.totp.title') }}</h2>
-    <p class="mt-1 max-w-md text-sm text-ink-3">{{ t('account.totp.intro') }}</p>
+    <p v-if="!status?.enabled" class="mt-1 max-w-md text-sm text-ink-3" data-testid="totp-intro">{{ t('account.totp.intro') }}</p>
 
     <p v-if="state === 'loading'" class="mt-3 text-sm text-ink-3">{{ t('account.totp.loading') }}</p>
     <div v-else-if="state === 'failed'" class="mt-3 flex items-center gap-3 text-sm">

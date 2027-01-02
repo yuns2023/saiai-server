@@ -82,7 +82,7 @@ describe('StatusView price ladder', () => {
       '最高价 官方价的 30% · —'
     ])
     expect(w.findAll('[data-test="tier"]')[0].get('[data-test="ladder"]').attributes('aria-label')).toBe('Max：按最高价')
-    expect(w.get('[data-test="ladder-note"]').text()).toBe('按普通新设备估算；个别模型另有限制。 最高价只限制号主定价；扣费还要乘模型倍率，Fable 系列按 2.5 倍计。')
+    expect(w.get('[data-test="ladder-note"]').text()).toBe('按普通新设备估算；个别模型另有限制。 最高价只限制号主定价；扣费还要乘模型倍率，Claude Fable 系列按 2.5 倍计。')
     // No counts, no owner prices: only configured caps and states are drawn.
     expect(w.text()).not.toMatch(/\d+ ?(个|accounts?)/)
   })
@@ -117,7 +117,7 @@ describe('StatusView price ladder', () => {
       'Max price 30% of the official price · —'
     ])
     expect(w.get('[data-test="ladder-note"]').text()).toBe(
-      'Estimated for an ordinary new device; some models have their own limits. The max price limits the owner price only; charges also apply the model multiplier (Fable models ×2.5).'
+      'Estimated for an ordinary new device; some models have their own limits. The max price limits the owner price only; charges also apply the model multiplier (Claude Fable models ×2.5).'
     )
   })
 

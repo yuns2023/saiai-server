@@ -437,8 +437,9 @@ describe('BillingView community link', () => {
     await flushPromises()
     const line = w.get('[data-testid=community-topup]')
     expect(line.text()).toBe('不方便充值？Telegram 群里有人可以代充。')
-    // Shown as a tinted callout under the balance, not a plain grey line.
-    expect(line.element.parentElement?.classList.contains('bg-blue-wash')).toBe(true)
+    // Quiet text link under the top-up form, without a boxed card.
+    expect(line.element.parentElement?.classList.contains('bg-blue-wash')).toBe(false)
+    expect(line.element.parentElement?.classList.contains('text-ink-3')).toBe(true)
     expect(line.get('a').attributes()).toMatchObject({ href: 'https://t.me/ccyou', target: '_blank', rel: 'noopener noreferrer' })
     i18n.global.locale.value = 'en'
     await flushPromises()

@@ -38,18 +38,18 @@ describe('LandingView', () => {
 
   it('states the price range with a worked example and the Fable multiplier', () => {
     const w = mountLanding({ registration_enabled: true })
-    expect(w.find('[data-testid=landing-sub]').text()).toBe('当前支持 Claude Code · Codex，共享同一账户余额。共享市场按官方价 3%–30% 计费，官方价 $100 的用量在这里花 $3–$30。')
+    expect(w.find('[data-testid=landing-sub]').text()).toBe('支持 Claude Code · Codex，共用一个余额。共享市场按官方价 3%–30% 计费，官方价 $100 的用量这里花 $3–$30。')
     expect(w.find('[data-testid=landing-sub] span.whitespace-nowrap').text()).toBe('$3–$30')
-    expect(w.find('[data-testid=landing-price-note]').text()).toContain(`Claude Fable 系列模型按 ${FABLE_RATE_MULTIPLIER} 倍计`)
+    expect(w.find('[data-testid=landing-price-note]').text()).toContain(`Claude Fable 模型另乘 ${FABLE_RATE_MULTIPLIER} 倍`)
     i18n.global.locale.value = 'en'
     const en = mountLanding({ registration_enabled: true })
     expect(en.find('[data-testid=landing-sub]').text()).toBe(
-      'Supports Claude Code · Codex on one account balance. The sharing market is priced at 3–30% of the official price: usage worth $100 at the official price costs $3–$30 here.'
+      'Supports Claude Code · Codex on one balance. The sharing market is 3–30% of the official price: $100 at the official price costs $3–$30 here.'
     )
     expect(en.find('[data-testid=landing-price-note]').text()).toBe(
-      "In the sharing market, owners set the price in that range and your key's max price is the highest owner price you accept; Claude Fable models count ×2.5. Fixed-rate plans bill at their plan rates."
+      "Account owners set prices in that range; a key's max price only limits the owner price you accept. Claude Fable models count ×2.5."
     )
-    expect(en.find('[data-testid=landing-use]').text()).toContain('prompts passed through as-is, nothing injected')
+    expect(en.find('[data-testid=landing-use]').text()).toContain('prompts passed through as-is, no model swap')
     expect(en.find('[data-testid=landing-share]').text()).toContain('withdraw them to your wallet (USDT on Solana, from $10)')
     i18n.global.locale.value = 'zh'
     expect(mountLanding({ registration_enabled: true }).find('[data-testid=landing-share]').text()).toContain('或提现到你的钱包（Solana 上的 USDT，每笔 $10 起）')
@@ -80,16 +80,21 @@ describe('LandingView', () => {
     }
   })
 
-  it('shows one card for users and one for account owners', () => {
+  it('shows two flat receipt columns for users and account owners without card borders or shadows', () => {
     for (const locale of ['zh', 'en'] as const) {
       i18n.global.locale.value = locale
       const w = mountLanding({ registration_enabled: true })
-      expect(w.find('[data-testid=landing-use]').findAll('li')).toHaveLength(3)
-      expect(w.find('[data-testid=landing-share]').findAll('li')).toHaveLength(3)
-      expect(w.find('[data-testid=landing-share]').text()).toContain('80%')
-      expect(w.find('[data-testid=landing-share]').text()).toMatch(/USDT.*Solana|Solana.*USDT/)
-      expect(w.find('[data-testid=landing-share]').text()).toContain('$10')
-      expect(w.find('[data-testid=landing-share]').text()).toContain('Claude Code · Codex')
+      const useCol = w.get('[data-testid=landing-use]')
+      const shareCol = w.get('[data-testid=landing-share]')
+      expect(useCol.classes()).not.toContain('border')
+      expect(shareCol.classes()).not.toContain('border')
+      expect(useCol.attributes('class') ?? '').not.toMatch(/shadow/)
+      expect(shareCol.attributes('class') ?? '').not.toMatch(/shadow/)
+      expect(useCol.findAll('li')).toHaveLength(3)
+      expect(shareCol.findAll('li')).toHaveLength(3)
+      expect(shareCol.text()).toContain('80%')
+      expect(shareCol.text()).toMatch(/USDT.*Solana|Solana.*USDT/)
+      expect(shareCol.text()).toContain('$10')
       expect(w.text()).not.toMatch(/Gemini/)
     }
   })
@@ -106,10 +111,10 @@ describe('LandingView', () => {
     expect(to('[data-testid=landing-share]', { registration_enabled: true }, true)).toBe('/hosted')
   })
 
-  it('puts the invite-only note before the cards', () => {
+  it('puts the invite-only note before the role columns', () => {
     const html = mountLanding({ registration_enabled: true, invitation_code_enabled: true }).html()
-    expect(html.indexOf('仅限邀请注册')).toBeGreaterThan(-1)
-    expect(html.indexOf('仅限邀请注册')).toBeLessThan(html.indexOf('data-testid="landing-use"'))
+    expect(html.indexOf('当前需邀请码注册')).toBeGreaterThan(-1)
+    expect(html.indexOf('当前需邀请码注册')).toBeLessThan(html.indexOf('data-testid="landing-use"'))
   })
 
   it('offers only sign-in when registration is closed', () => {
@@ -122,8 +127,8 @@ describe('LandingView', () => {
   })
 
   it('shows the invite-only note only when invitation codes are required', () => {
-    expect(mountLanding({ registration_enabled: true, invitation_code_enabled: true }).text()).toContain('仅限邀请注册')
-    expect(mountLanding({ registration_enabled: true, invitation_code_enabled: false }).text()).not.toContain('仅限邀请注册')
+    expect(mountLanding({ registration_enabled: true, invitation_code_enabled: true }).text()).toContain('当前需邀请码注册')
+    expect(mountLanding({ registration_enabled: true, invitation_code_enabled: false }).text()).not.toContain('当前需邀请码注册')
   })
 
   it('renders the docs link only for http(s) or site-relative URLs', () => {

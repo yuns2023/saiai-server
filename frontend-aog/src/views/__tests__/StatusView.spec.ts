@@ -65,17 +65,19 @@ describe('StatusView', () => {
     localStorage.clear()
   })
 
-  it('renders every state with its text label', async () => {
+  it('renders every state with its short text label and no decorative dots', async () => {
     queue(ok(snapshot()))
     const w = mountStatus()
     await flushPromises()
     expect(chips(w)).toEqual([
-      ['available', 'Room for a new device'],
-      ['busy', 'No free slot found for a new device'],
-      ['closed', 'Not taking new devices'],
-      ['unknown', "Couldn't verify"]
+      ['available', 'Available'],
+      ['busy', 'Full'],
+      ['closed', 'Paused'],
+      ['unknown', 'Unverified']
     ])
+    expect(w.find('.dot').exists()).toBe(false)
     expect(w.find('h2').text()).toBe('Pool availability')
+    expect(w.find('[data-test="section-note"]').text()).toBe('Status reflects open slots for new devices.')
     expect(w.find('[data-test="scope-note"]').text()).toContain('Claude Code · Codex')
     expect(w.find('[data-test="scope-note"]').text()).not.toContain('Antigravity')
     expect(w.find('[data-test="scope-note"]').text()).not.toContain('Grok')
@@ -107,7 +109,9 @@ describe('StatusView', () => {
     const w = mount(StatusView, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub, StatusAvailability: true } } })
     await flushPromises()
     expect(w.find('[data-test="scope-note"]').text()).toContain('Claude Code · Codex · Antigravity · Grok')
-    expect(w.findAll('[data-test="platform-heading"]').map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
+    const headings = w.findAll('[data-test="platform-heading"]')
+    expect(headings.map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Grok'])
+    for (const h of headings) expect(h.classes()).not.toContain('uppercase')
     expect(w.findAll('[data-test="tier"]').map((t) => t.text())).toEqual([
       expect.stringContaining('Pro/Standard'),
       expect.stringContaining('Codex Plus'),
@@ -121,15 +125,16 @@ describe('StatusView', () => {
     queue(ok(snapshot()))
     const w = mountStatus()
     await flushPromises()
-    expect(chips(w).map((c) => c[1])).toEqual(['有空位接入新设备', '暂未找到可接入新设备的空位', '暂停接入新设备', '暂时无法确认'])
+    expect(chips(w).map((c) => c[1])).toEqual(['有空位', '已满', '暂停接入', '待确认'])
     expect(w.find('h2').text()).toBe('号池接入状态')
+    expect(w.find('[data-test="section-note"]').text()).toBe('以下状态指新设备接入空位。')
   })
 
   it('shows an unrecognised state string as unknown, never as available', async () => {
     queue(ok(snapshot({ tiers: [{ id: 9, name: 'New', state: 'degraded' }] })))
     const w = mountStatus()
     await flushPromises()
-    expect(chips(w)).toEqual([['unknown', "Couldn't verify"]])
+    expect(chips(w)).toEqual([['unknown', 'Unverified']])
   })
 
   it('says no plans are listed for an empty tier list', async () => {
@@ -223,7 +228,7 @@ describe('StatusView', () => {
       expect(c.classes()).not.toContain('tag-ok')
       expect(c.text()).toMatch(/^Last check: /)
     }
-    expect(w.find('[data-test="chip"]').text()).toBe('Last check: Room for a new device')
+    expect(w.find('[data-test="chip"]').text()).toBe('Last check: Available')
   })
 
   it('refreshes every 60 s only while the tab is visible', async () => {
@@ -344,7 +349,7 @@ describe('StatusView', () => {
     release(new Response(JSON.stringify({ code: 0, data: snapshot({ generated_at: new Date(Date.now() - 30_000).toISOString() }) }), { status: 200 }))
     await flushPromises()
     expect(w.find('[data-test="chip"]').classes()).toContain('tag-ok')
-    expect(w.find('[data-test="chip"]').text()).toBe('Room for a new device')
+    expect(w.find('[data-test="chip"]').text()).toBe('Available')
     expect(w.find('[data-test="stale"]').exists()).toBe(false)
     vis.mockRestore()
   })
@@ -395,10 +400,10 @@ describe('StatusView', () => {
     // First read still pending: Retry is not shown in loading, so trigger the timer-driven refresh.
     vi.advanceTimersByTime(60_000)
     await flushPromises()
-    expect(chips(w)).toEqual([['busy', 'No free slot found for a new device']])
+    expect(chips(w)).toEqual([['busy', 'Full']])
     releaseOld(new Response(JSON.stringify({ code: 0, data: snapshot({ tiers: [{ id: 1, name: 'Pro', state: 'available' }] }) }), { status: 200 }))
     await flushPromises()
-    expect(chips(w)).toEqual([['busy', 'No free slot found for a new device']])
+    expect(chips(w)).toEqual([['busy', 'Full']])
   })
 
   it('renders maintenance and notice text literally, with the window in local time and UTC', async () => {

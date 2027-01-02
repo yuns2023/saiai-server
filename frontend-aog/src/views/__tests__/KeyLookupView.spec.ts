@@ -131,4 +131,30 @@ describe('KeyLookupView hosted keys', () => {
     expect(w.find('[data-testid=lookup-plan]').exists()).toBe(false)
     expect(w.find('[data-testid=lookup-remaining]').exists()).toBe(true)
   })
+
+  it('uses PublicLayout, formats range spend with cost(), and auto-re-queries when range changes', async () => {
+    const w = await lookup({
+      isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', planName: '钱包余额',
+      billing: { type: 'wallet', available: true, balance_visible: true, balance: 20 },
+      usage: { range: { requests: 12, actual_cost: 12.5 } }
+    })
+    expect(w.find('footer').exists()).toBe(true)
+    // >= $1 uses 2 decimals via cost()
+    expect(w.get('[data-testid=lookup-range-spend]').text()).toBe('$12.50')
+
+    // Changing range triggers a new query automatically without clicking submit.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        isValid: true, status: 'active', mode: 'unrestricted', billing_mode: 'balance', planName: '钱包余额',
+        billing: { type: 'wallet', available: true, balance_visible: true, balance: 20 },
+        usage: { range: { requests: 2, actual_cost: 0.045 } }
+      })
+    })
+    await w.get('select').setValue('30d')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(w.get('[data-testid=lookup-range-spend]').text()).toBe('$0.0450')
+  })
 })

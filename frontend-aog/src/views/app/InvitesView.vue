@@ -118,9 +118,16 @@ async function confirmRevoke(): Promise<void> {
   busy.value = true
   try {
     await invitesApi.revoke(c.code)
+    // Mark the code revoked locally right away so a failed follow-up refresh never leaves copy/revoke active.
+    if (data.value) {
+      data.value = {
+        ...data.value,
+        codes: data.value.codes.map((item) => (item.code === c.code ? { ...item, status: 'expired' } : item))
+      }
+    }
     toRevoke.value = null
-    await load()
     app.notify('ok', t('invites.revoked'))
+    await load().catch(() => undefined)
   } catch (e) {
     toRevoke.value = null
     app.notify('error', reasonText(e, t('invites.revokeFailed'), t('invites.revokeUnknown')))
@@ -187,9 +194,7 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
       <div>
         <h1 id="invites-title" class="text-lg font-semibold tracking-tight">{{ t('invites.title') }}</h1>
         <p class="mt-1 text-sm text-ink-2">{{ t('invites.lead') }}</p>
-        <p v-if="reward?.rule" class="mt-1 text-sm" data-testid="invite-reward-rule">
-          {{ reward.rule }} <span class="text-ink-2">{{ t('invites.rewardLogs') }}</span>
-        </p>
+        <p v-if="reward?.rule" class="mt-1 text-sm" data-testid="invite-reward-rule">{{ reward.rule }}</p>
         <p v-else-if="reward?.openSignup" class="mt-1 text-sm text-ink-2" data-testid="invite-reward-open-signup">{{ t('invites.rewardOpenSignup') }}</p>
       </div>
       <button type="button" class="btn btn-primary" :disabled="loading || busy || !data?.can_create" @click="create">
@@ -210,40 +215,43 @@ function statusTag(c: UserInviteCode): { cls: string; text: string } {
     </p>
 
     <div class="mt-4">
-      <p v-if="failed" class="py-6 text-sm text-seal" role="alert">
+      <p v-if="failed" class="mb-3 text-sm text-seal" role="alert">
         {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="load()">{{ t('common.retry') }}</button>
       </p>
-      <div v-else-if="loading" class="space-y-3 pt-2">
+      <div v-if="loading && !data" class="space-y-3 pt-2">
         <div v-for="i in 3" :key="i" class="skeleton h-10" />
       </div>
-      <p v-else-if="!data?.codes.length" class="border-y border-rule py-10 text-center text-sm text-ink-2">{{ t('invites.empty') }}</p>
-      <ul v-else>
-        <li
-          v-for="c in data.codes"
-          :key="c.code"
-          class="grid grid-cols-1 gap-x-6 gap-y-2 border-b border-rule py-3 md:grid-cols-[minmax(16rem,2fr)_minmax(10rem,1.2fr)_auto] md:items-center"
-          :class="justCreated === c.code && 'bg-blue-wash/50'"
-        >
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="tag shrink-0" :class="statusTag(c).cls">{{ statusTag(c).text }}</span>
-            <code class="min-w-0 truncate font-mono text-xs" :class="c.status === 'unused' ? 'text-ink' : 'text-ink-3 line-through decoration-ink-3/40'">{{ c.code }}</code>
-          </div>
-          <div class="min-w-0 text-xs text-ink-3 wrap-anywhere">
-            <template v-if="c.status === 'used' && c.invitee_email">{{ t('invites.usedBy', { email: c.invitee_email }) }} · {{ shortTime(c.used_at, intlLocale()) }}</template>
-            <template v-else>{{ t('invites.createdAt', { time: shortTime(c.created_at, intlLocale()) }) }}</template>
-            <span v-if="rewardText(c)" class="block" :class="rewardText(c)!.cls" data-testid="invite-reward-status">{{ rewardText(c)!.text }}</span>
-          </div>
-          <!-- Always rendered so every row keeps the same three columns. -->
-          <div class="flex flex-wrap items-center gap-1 md:min-w-[17rem] md:justify-end">
-            <template v-if="c.status === 'unused'">
-              <CopyButton :value="c.code" small />
-              <CopyButton :value="signupLink(c.code)" :label="t('invites.copyLink')" small />
-              <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" @click="toRevoke = c">{{ t('invites.revoke') }}</button>
-            </template>
-          </div>
-        </li>
-      </ul>
-      <Pager :page="page" :pages="pages" :total="total" :busy="busy" @go="load" />
+      <p v-else-if="!failed && !data?.codes.length" class="border-y border-rule py-10 text-center text-sm text-ink-2">{{ t('invites.empty') }}</p>
+      <template v-else-if="data?.codes.length">
+        <ul>
+          <li
+            v-for="c in data.codes"
+            :key="c.code"
+            class="grid grid-cols-1 gap-x-6 gap-y-2 border-b border-rule py-3 md:grid-cols-[minmax(16rem,2fr)_minmax(10rem,1.2fr)_auto] md:items-center"
+            :class="justCreated === c.code && 'bg-blue-wash/50'"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="tag shrink-0" :class="statusTag(c).cls">{{ statusTag(c).text }}</span>
+              <code class="min-w-0 truncate font-mono text-xs" :class="c.status === 'unused' ? 'text-ink' : 'text-ink-3 line-through decoration-ink-3/40'">{{ c.code }}</code>
+            </div>
+            <div class="min-w-0 text-xs text-ink-3 wrap-anywhere">
+              <template v-if="c.status === 'used' && c.invitee_email">{{ t('invites.usedBy', { email: c.invitee_email }) }} · {{ shortTime(c.used_at, intlLocale()) }}</template>
+              <template v-else>{{ t('invites.createdAt', { time: shortTime(c.created_at, intlLocale()) }) }}</template>
+              <span v-if="rewardText(c)" class="block" :class="rewardText(c)!.cls" data-testid="invite-reward-status">{{ rewardText(c)!.text }}</span>
+            </div>
+            <!-- Always rendered so every row keeps the same three columns. -->
+            <div class="flex flex-wrap items-center gap-1 md:min-w-[17rem] md:justify-end">
+              <template v-if="c.status === 'unused'">
+                <CopyButton :value="c.code" small />
+                <CopyButton :value="signupLink(c.code)" :label="t('invites.copyLink')" small />
+                <button type="button" class="btn btn-quiet btn-sm !text-seal hover:!bg-seal-wash" @click="toRevoke = c">{{ t('invites.revoke') }}</button>
+              </template>
+            </div>
+          </li>
+        </ul>
+        <Pager :page="page" :pages="pages" :total="total" :busy="busy" @go="load" />
+      </template>
+      <p v-if="reward?.rule" class="mt-4 text-xs text-ink-3" data-testid="invite-reward-logs">{{ t('invites.rewardLogs') }}</p>
     </div>
 
     <ConfirmDialog

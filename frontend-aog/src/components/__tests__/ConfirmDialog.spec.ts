@@ -117,4 +117,12 @@ describe('ConfirmDialog', () => {
     expect(document.getElementById(b.attributes('aria-labelledby') as string)?.textContent).toBe('Second')
     expect(document.getElementById(b.attributes('aria-describedby') as string)?.textContent).toBe('two')
   })
+
+  it('calls showModal on mount when initially open', () => {
+    const shown = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    const w = mount(ConfirmDialog, { props: { open: true, title: 'T', confirmLabel: 'OK' }, attachTo: document.body, global: { plugins: [i18n] } })
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect((w.get('dialog').element as HTMLDialogElement).open).toBe(true)
+    shown.mockRestore()
+  })
 })

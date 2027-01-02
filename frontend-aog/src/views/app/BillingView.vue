@@ -53,6 +53,8 @@ const redeeming = ref(false)
 const redeemError = ref('')
 const credited = ref<{ text: string; at: string } | null>(null)
 const history = ref<RedeemHistoryItem[]>([])
+const historyExpanded = ref(false)
+const visibleHistory = computed(() => (historyExpanded.value ? history.value : history.value.slice(0, 8)))
 
 async function redeem(): Promise<void> {
   const value = code.value.trim()
@@ -510,6 +512,7 @@ const cryptoNetwork = ref('')
 const cryptoAsset = ref('')
 /** Kept as a string: amounts never go through Number. */
 const cryptoAmount = ref('50')
+const cryptoAmountTouched = ref(false)
 const cryptoCreating = ref(false)
 const cryptoError = ref('')
 const deposits = ref<CryptoDeposit[]>([])
@@ -611,6 +614,7 @@ async function loadDeposits(p = depositsPage.value): Promise<void> {
 }
 
 async function createCryptoOrder(): Promise<void> {
+  cryptoAmountTouched.value = true
   const amountValue = cryptoAmountValue.value
   if (!cryptoEnabled.value || !cryptoNet.value || !cryptoAsset.value || !amountValue || cryptoCreating.value) return
   cryptoCreating.value = true
@@ -730,9 +734,11 @@ const purchaseErrorEl = ref<HTMLElement | null>(null)
  * choice, so "余额不足" is not shown for it (it would greet every new user with an empty balance).
  */
 const purchaseTouched = ref(false)
+const purchaseAmountBlurred = ref(false)
 function pickPurchaseAmount(q: string): void {
   purchaseAmount.value = q
   purchaseTouched.value = true
+  purchaseAmountBlurred.value = true
 }
 /** Why the button is off; the server re-checks everything under the account lock. */
 const purchaseBlocker = computed(() => {
@@ -903,6 +909,7 @@ async function loadPurchases(p = purchasesPage.value): Promise<void> {
 
 function openPurchaseConfirm(): void {
   purchaseTouched.value = true
+  purchaseAmountBlurred.value = true
   const v = purchaseAmountValue.value
   if (!v || purchasing.value || purchaseBlocker.value) return
   // Never replace the request id of a purchase whose outcome is unknown (purchaseBlocker says so too).
@@ -1032,12 +1039,12 @@ onUnmounted(() => {
             <p class="mt-1 text-sm text-ink-2">{{ t('crypto.lead') }}</p>
             <form class="mt-4" novalidate @submit.prevent="createCryptoOrder">
               <span class="label">{{ t('crypto.network') }}</span>
-              <div role="group" class="mt-1 flex rounded border border-field-line p-0.5" :aria-label="t('crypto.network')">
+              <div role="group" class="mt-1 flex flex-wrap gap-0.5 rounded border border-field-line p-0.5" :aria-label="t('crypto.network')">
                 <button
                   v-for="n in cryptoConfig.networks"
                   :key="n.network"
                   type="button"
-                  class="touch-target flex min-h-8 min-w-0 flex-1 flex-col items-center justify-center rounded-[3px] px-2 py-1 text-sm leading-tight transition-colors duration-150"
+                  class="touch-target flex min-h-8 min-w-[6.5rem] flex-1 flex-col items-center justify-center rounded-[3px] px-2 py-1 text-sm leading-tight transition-colors duration-150"
                   :class="cryptoNetwork === n.network ? 'bg-blue text-on-blue' : 'text-ink-2 hover:text-ink'"
                   :aria-pressed="cryptoNetwork === n.network"
                   :data-testid="`crypto-network-${n.network}`"
@@ -1075,11 +1082,18 @@ onUnmounted(() => {
                   type="text"
                   inputmode="decimal"
                   autocomplete="off"
-                  :aria-invalid="!cryptoAmountValue ? 'true' : undefined"
+                  :aria-invalid="cryptoAmountTouched && !cryptoAmountValue ? 'true' : undefined"
+                  :aria-describedby="cryptoAmountTouched && !cryptoAmountValue ? 'crypto-amount-hint' : undefined"
                   data-testid="crypto-amount-input"
+                  @blur="cryptoAmountTouched = true"
                 />
               </label>
-              <span class="mt-1 block text-xs text-ink-3">{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
+              <span
+                id="crypto-amount-hint"
+                class="mt-1 block text-xs"
+                :class="cryptoAmountTouched && !cryptoAmountValue ? 'text-seal' : 'text-ink-3'"
+                data-testid="crypto-amount-hint"
+              >{{ t('crypto.amountRange', { min: `$${cryptoConfig.min_amount}`, max: `$${cryptoConfig.max_amount}` }) }}</span>
               <div v-if="cryptoQuick.length" class="mt-2 flex flex-wrap gap-2">
                 <button
                   v-for="q in cryptoQuick"
@@ -1087,7 +1101,7 @@ onUnmounted(() => {
                   type="button"
                   class="btn btn-sm num"
                   :class="cryptoAmountValue === q ? 'btn-primary' : 'btn-line'"
-                  @click="cryptoAmount = q"
+                  @click="cryptoAmount = q; cryptoAmountTouched = true"
                 >
                   ${{ q }}
                 </button>
@@ -1264,14 +1278,13 @@ onUnmounted(() => {
           </div>
           <p v-else class="mt-3 text-sm text-ink-2">{{ t('billing.payOff') }}</p>
         </section>
-        <p v-if="app.communityUrl" class="mt-6 inline-block border border-rule bg-blue-wash px-3.5 py-2 text-sm text-ink"><CommunityLink kind="topup" /></p>
+        <p v-if="app.communityUrl" class="mt-5 text-xs text-ink-3"><CommunityLink kind="topup" /></p>
       </div>
 
       <div class="min-w-0">
         <!-- Redeem -->
         <section aria-labelledby="redeem-title" data-testid="billing-redeem">
         <h2 id="redeem-title" class="text-md font-semibold">{{ t('billing.redeemTitle') }}</h2>
-        <p class="mt-1 text-sm text-ink-2">{{ t('billing.redeemLead') }}</p>
         <form class="mt-4 flex min-w-0 gap-2" novalidate @submit.prevent="redeem">
           <label class="sr-only" for="redeem-code">{{ t('billing.redeemCode') }}</label>
           <input
@@ -1321,11 +1334,16 @@ onUnmounted(() => {
                   type="text"
                   inputmode="decimal"
                   autocomplete="off"
-                  :aria-invalid="!purchaseAmountValue ? 'true' : undefined"
+                  :aria-invalid="purchaseAmountBlurred && !purchaseAmountValue ? 'true' : undefined"
+                  :aria-describedby="purchaseAmountBlurred && !purchaseAmountValue ? 'purchase-amount-error' : undefined"
                   data-testid="purchase-amount"
                   @input="purchaseTouched = true"
+                  @blur="purchaseAmountBlurred = true"
                 />
               </label>
+              <p v-if="purchaseAmountBlurred && !purchaseAmountValue" id="purchase-amount-error" class="mt-1 text-xs text-seal" data-testid="purchase-amount-error">
+                {{ PURCHASE_AMOUNT_RE.test(purchaseAmount.trim()) ? t('purchase.err_range', { min: money(purchaseConfig.min_amount), max: money(purchaseConfig.max_amount) }) : t('purchase.err_amount') }}
+              </p>
               <span class="mt-1 block text-xs text-ink-3">
                 {{ t('purchase.range', { min: money(purchaseConfig.min_amount), max: money(purchaseConfig.max_amount) }) }} ·
                 <span data-testid="purchase-remaining">{{ t('purchase.remaining', { amount: money(purchaseConfig.remaining_amount_24h), count: purchaseConfig.remaining_count_24h }) }}</span>
@@ -1416,7 +1434,7 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="h in history.slice(0, 8)" :key="h.id">
+            <tr v-for="h in visibleHistory" :key="h.id">
               <td class="num hidden whitespace-nowrap text-ink-2 sm:table-cell">{{ dateTime(h.used_at || h.created_at, intlLocale()) }}</td>
               <td class="min-w-0 max-sm:!pl-0">
                 <span v-if="historyRecordLabel(h)" class="text-sm" data-testid="history-record">{{ historyRecordLabel(h) }}</span>
@@ -1428,6 +1446,11 @@ onUnmounted(() => {
           </tbody>
         </table>
       </div>
+      <p v-if="historyState === 'ok' && history.length > 8" class="mt-3">
+        <button type="button" class="btn btn-quiet btn-sm -ml-2" data-testid="history-toggle" @click="historyExpanded = !historyExpanded">
+          {{ historyExpanded ? t('billing.historyCollapse') : t('billing.historyShowAll', { n: history.length }) }}
+        </button>
+      </p>
     </section>
 
     <!-- Subscriptions -->
@@ -1510,8 +1533,8 @@ onUnmounted(() => {
       </template>
     </section>
 
-    <!-- Codes bought with balance: shown whenever buying is on or there is history -->
-    <section v-if="showPurchase && purchaseConfig" class="mt-12" aria-labelledby="purchases-title" data-testid="purchases-section">
+    <!-- Codes bought with balance: hidden while empty and the purchase form is folded -->
+    <section v-if="showPurchase && purchaseConfig && (purchasesFailed || purchases.length > 0 || purchasesTotal > 0 || purchaseOpen)" class="mt-12" aria-labelledby="purchases-title" data-testid="purchases-section">
       <h2 id="purchases-title" class="text-md font-semibold">{{ t('purchase.mine') }}</h2>
       <p v-if="purchasesFailed" class="mt-3 border-t border-rule-strong py-4 text-sm text-seal" role="alert">
         {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadPurchases()">{{ t('common.retry') }}</button>

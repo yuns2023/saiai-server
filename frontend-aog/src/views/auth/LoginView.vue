@@ -112,7 +112,7 @@ async function submitCode(): Promise<void> {
       </label>
       <TurnstileBox v-if="turnstileKey" ref="turnstile" :site-key="turnstileKey" @verify="turnstileToken = $event" @expire="turnstileToken = ''" />
       <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
-      <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !email || !password">
+      <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !email.trim() || !password">
         {{ busy ? t('auth.signingIn') : t('auth.signIn') }}
       </button>
     </form>
@@ -124,7 +124,7 @@ async function submitCode(): Promise<void> {
       </label>
       <p v-if="error" class="text-sm text-seal" role="alert">{{ error }}<CommunityLink v-if="needsAdmin(error)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || code.trim().length < 6">{{ t('auth.verify') }}</button>
-      <button type="button" class="btn btn-quiet w-full" @click="tempToken = ''; code = ''">{{ t('common.back') }}</button>
+      <button type="button" class="btn btn-quiet w-full" @click="tempToken = ''; code = ''; error = ''">{{ t('common.back') }}</button>
     </form>
 
     <SocialSignIn v-if="!tempToken" :redirect="route.query.redirect" />

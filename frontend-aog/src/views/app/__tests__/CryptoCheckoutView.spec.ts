@@ -203,6 +203,7 @@ describe('CryptoCheckoutView', () => {
     expect(w.find('[data-testid=crypto-paid-full]').exists()).toBe(true)
     expect(w.find('[data-testid=crypto-credited]').text()).toBe('$12.345678')
     expect(w.find('.seal').exists()).toBe(true)
+    expect(w.find('.seal').classes()).not.toContain('hidden')
     expect(w.find('[data-testid=crypto-remaining]').exists()).toBe(false)
 
     // A further transfer lands: balance header is refreshed.
@@ -322,7 +323,8 @@ describe('CryptoCheckoutView', () => {
     await flushPromises()
     const consistent = (addr: string, label: string) => {
       expect(w.find('[data-testid=crypto-address]').text()).toBe(addr)
-      expect(w.findComponent(CopyButton).props('value')).toBe(addr)
+      const addrCopy = w.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-address')
+      expect(addrCopy?.props('value')).toBe(addr)
       expect(w.find('#send-title').text()).toContain(label)
       expect(w.find('[data-testid=crypto-warning]').text()).toContain(label)
       const src = w.find('[data-testid=crypto-qr]')
@@ -498,15 +500,31 @@ describe('CryptoCheckoutView', () => {
   describe('per order state (review issue 7)', () => {
     const hidden = (w: Awaited<ReturnType<typeof mountView>>) => (w.get('[data-testid=crypto-send]').attributes('style') ?? '').includes('display: none')
 
-    it('pending: pay-to block open, three notes, two states plus the gap, amount column', async () => {
+    it('pending: pay-to block open, progress before notes, warn box, two states plus the gap (no full-amount shortcut while confirming)', async () => {
+      const fresh = await mountView(order())
+      const amtCopy = fresh.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-amount')
+      expect(amtCopy?.props('value')).toBe('10.00')
+      fresh.unmount()
+
       const w = await mountView(order({ confirming_amount: '4', deposits: [deposit({ amount: '4' })] }))
       expect(w.find('[data-testid=crypto-address-toggle]').exists()).toBe(false)
       expect(hidden(w)).toBe(false)
-      const notes = w.findAll('[data-testid=crypto-send] ul li').map((li) => li.text())
+      // Full-amount shortcut is hidden once a transfer is already confirming, preventing accidental double-pay.
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
+      // Chain warning uses warn tokens, keeping seal red for actual errors.
+      expect(w.get('[data-testid=crypto-warning]').classes()).toContain('bg-warn-wash')
+      expect(w.get('[data-testid=crypto-warning]').classes()).not.toContain('bg-seal-wash')
+      // Progress sits right below address/QR and above notes.
+      const sendEl = w.get('[data-testid=crypto-send]').element
+      const progEl = w.get('[data-testid=crypto-progress]').element
+      const notesEl = w.get('[data-testid=crypto-notes]').element
+      expect(!!(sendEl.compareDocumentPosition(progEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+      expect(!!(progEl.compareDocumentPosition(notesEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+      const notes = w.findAll('[data-testid=crypto-notes] ul li').map((li) => li.text())
       expect(notes).toEqual([
-        '按实际到账金额入账：可以分多次付，也可以多付。交易所提现通常有最低金额并可能收取手续费，实际到账可能少于提现金额。',
-        '链上最终确认后入账（Arbitrum 约 20 分钟）。',
-        '这是你在 Arbitrum 上的固定充值地址：订单过期后到账也会入账，以后可以继续使用。'
+        '按实际到账入账，可分批或多付；交易所提现手续费会从到账中扣除。',
+        '链上确认后自动入账（Arbitrum 约 20 分钟）。',
+        '这是你的 Arbitrum 固定充值地址，订单过期后转账仍会入账，以后可复用。'
       ])
       const progress = w.get('[data-testid=crypto-progress]').findAll('dt').map((d) => d.text())
       expect(progress).toEqual(['确认中', '已入账'])
@@ -567,6 +585,21 @@ describe('CryptoCheckoutView', () => {
       routeHolder.route.params.id = '8'
       await flushPromises()
       expect(hidden(w)).toBe(true)
+    })
+
+    it('hides the full-amount copy button when partially paid or stale, and offers copying the fresh remaining amount', async () => {
+      const w = await mountView(order({ amount: '10', received_amount: '4', credited_amount: '4', confirming_amount: '0' }))
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
+      const remCopy = w.findAllComponents(CopyButton).find((c) => c.attributes('data-testid') === 'crypto-copy-remaining')
+      expect(remCopy?.props('value')).toBe('6.00')
+
+      // Once refresh fails (stale), neither shortcut is shown.
+      api.getOrder.mockRejectedValueOnce({ status: 503 })
+      await vi.advanceTimersByTimeAsync(5_000)
+      await flushPromises()
+      expect(w.find('[data-testid=crypto-stale]').exists()).toBe(true)
+      expect(w.find('[data-testid=crypto-copy-amount]').exists()).toBe(false)
+      expect(w.find('[data-testid=crypto-copy-remaining]').exists()).toBe(false)
     })
 
     it('English', async () => {

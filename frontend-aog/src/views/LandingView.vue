@@ -51,13 +51,12 @@ const headline = computed(() =>
 
 /**
  * Signed-out visitors go to sign-up (or sign-in while registration is closed), then on to the page they picked.
- * firstRun: a new account starts on the overview (no redirect), where the first steps are; signing in still
- * goes on to `target`.
+ * firstRun: a new account lands on SIGNUP_LANDING ('/keys?new=1', no redirect); signing in still goes on to `target`.
  */
 const entry = (target: string, firstRun = false) =>
   canRegister.value && firstRun ? { path: '/register' } : { path: canRegister.value ? '/register' : '/login', query: { redirect: target } }
 
-/** The two kinds of visitor, one card each: what they get, and where to start. */
+/** The two kinds of visitor, one column each: what they get, and where to start. */
 const roles = computed(() => [
   {
     id: 'use',
@@ -101,8 +100,8 @@ const roles = computed(() => [
         <InviteHint />
       </div>
 
-      <section :aria-label="t('landing.rolesLabel')" class="mt-10 grid gap-5 md:grid-cols-2">
-        <article v-for="role in roles" :key="role.id" :data-testid="`landing-${role.id}`" class="flex flex-col border border-rule bg-paper px-6 pb-6 pt-5 shadow-[0_18px_40px_-30px_rgb(20_32_58/0.3)] dark:shadow-[0_18px_40px_-24px_rgb(11_18_32/0.9)]">
+      <section :aria-label="t('landing.rolesLabel')" class="mt-12 grid gap-x-12 gap-y-10 md:grid-cols-2">
+        <article v-for="role in roles" :key="role.id" :data-testid="`landing-${role.id}`" class="flex flex-col">
           <h2 class="rule-double pb-2.5 text-lg font-semibold">{{ t(role.title) }}</h2>
           <ul class="mb-6 mt-1 flex-1">
             <li v-for="p in role.points" :key="p" class="border-b border-rule-soft py-3 text-sm leading-relaxed text-ink-2">{{ t(p, { share: OWNER_SHARE_PERCENT, min: PAYOUT_MIN_USD, tools }) }}</li>

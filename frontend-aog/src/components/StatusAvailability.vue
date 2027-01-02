@@ -306,9 +306,19 @@ function bothTimes(iso: string): string {
 function summary(tier: AvailabilityTier): string {
   const closed = tier.hours.filter((b) => !b.partial)
   const count = (s: AvailabilityState) => closed.filter((b) => b.state === s).length
-  return t('status.availability.summary24h', {
-    n: closed.length, ok: count('ok'), degraded: count('degraded'), major: count('major'), noData: count('no_data')
-  })
+  const ok = count('ok')
+  const degraded = count('degraded')
+  const major = count('major')
+  const noData = count('no_data')
+  if (closed.length > 0 && degraded === 0 && major === 0 && noData === 0) {
+    return t('status.availability.summary24hAllOk', { ok, total: closed.length })
+  }
+  const parts: string[] = []
+  if (ok > 0) parts.push(t('status.availability.summaryPart_ok', { n: ok }))
+  if (degraded > 0) parts.push(t('status.availability.summaryPart_degraded', { n: degraded }))
+  if (major > 0) parts.push(t('status.availability.summaryPart_major', { n: major }))
+  if (noData > 0) parts.push(t('status.availability.summaryPart_no_data', { n: noData }))
+  return t('status.availability.summary24h', { n: closed.length, parts: parts.join(' · ') })
 }
 
 const methodLines = computed(() => {
@@ -363,11 +373,12 @@ const showPlatformHeaders = computed(() => tierGroups.value.length > 1)
       </ul>
 
       <p v-if="!data.tiers.length" class="py-4 text-sm text-ink-2" data-test="availability-empty">{{ t('status.empty') }}</p>
+      <p v-else class="mt-2 text-xs text-ink-3" data-test="availability-hint">{{ t('status.availability.hint') }}</p>
 
       <template v-for="group in tierGroups" :key="group.platform">
         <h3
           v-if="showPlatformHeaders"
-          class="mt-6 text-xs font-semibold uppercase tracking-wider text-ink-3"
+          class="mt-6 text-xs font-medium text-ink-2"
           data-test="availability-platform-heading"
         >{{ group.label }}</h3>
         <div
@@ -423,7 +434,6 @@ const showPlatformHeaders = computed(() => tierGroups.value.length > 1)
             <p v-else-if="detailFor(tier)!.bucket.state === 'no_data'" class="mt-0.5 text-ink-3">{{ t('status.availability.noDataNote') }}</p>
             <p v-else class="mt-0.5 text-ink-3" data-test="availability-partial-note">{{ t('status.availability.partialNote') }}</p>
           </template>
-          <p v-else class="text-ink-3">{{ t('status.availability.hint') }}</p>
         </div>
         </div>
       </template>

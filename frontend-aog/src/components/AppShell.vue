@@ -174,7 +174,10 @@ async function signOut(): Promise<void> {
     <!-- Mobile bar -->
     <!-- Inert under the open drawer too: Shift+Tab from the drawer must not reach the covered page header. -->
     <header :inert="pageInert || undefined" data-testid="app-header" class="sticky top-0 z-30 flex h-12 items-center justify-between border-b border-rule bg-shell px-4 lg:hidden">
-      <RouterLink to="/dashboard" class="font-semibold text-ink no-underline">{{ app.siteName }}</RouterLink>
+      <RouterLink to="/dashboard" class="flex min-w-0 items-center gap-2 font-semibold text-ink no-underline">
+        <img v-if="app.siteLogo" :src="app.siteLogo" alt="" class="h-6 w-6 rounded-sm object-contain" />
+        <span class="truncate">{{ app.siteName }}</span>
+      </RouterLink>
       <button
         ref="menuButton"
         type="button"
@@ -188,7 +191,7 @@ async function signOut(): Promise<void> {
       </button>
     </header>
 
-    <div v-if="drawerOpen" class="fixed inset-0 z-30 bg-[rgb(11_18_32/0.35)] lg:hidden" @click="closeDrawer()" />
+    <div v-if="drawerOpen" class="fixed inset-0 z-30 bg-[rgb(11_18_32/0.45)] lg:hidden" @click="closeDrawer()" />
 
     <!-- Rail -->
     <!-- Below lg the open drawer is modal (the page is inert): it is a named dialog then. -->
@@ -243,7 +246,7 @@ async function signOut(): Promise<void> {
         <a
           v-if="auth.isAdmin"
           href="/admin/dashboard"
-          class="mt-4 flex h-9 items-center gap-2.5 rounded border border-dashed border-rule px-2.5 text-sm text-ink-2 no-underline hover:border-ink-3 hover:text-ink"
+          class="touch-target mt-4 flex h-9 items-center gap-2.5 rounded border border-dashed border-rule px-2.5 text-sm text-ink-2 no-underline hover:border-ink-3 hover:text-ink"
         >
           <Icon name="console" :size="17" />
           <span>{{ t('nav.admin') }}</span>

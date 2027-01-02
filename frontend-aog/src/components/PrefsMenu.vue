@@ -49,7 +49,7 @@ function cycleTheme(): void {
     <button
       type="button"
       class="btn btn-quiet btn-sm text-ink-2"
-      :title="t('prefs.theme')"
+      :title="t('prefs.themeNow', { mode: t(`prefs.theme_${app.theme}`) })"
       :aria-label="t('prefs.themeNow', { mode: t(`prefs.theme_${app.theme}`) })"
       @click="cycleTheme"
     >
