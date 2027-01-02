@@ -256,7 +256,7 @@ describe('OverviewView order', () => {
 
   it('keys but no call yet: points to the setup step', async () => {
     const w = await mountOverview({ keys: 1 })
-    expect(w.get('[data-testid=overview-no-calls]').text()).toContain(i18n.global.t('overview.noCallsYet'))
+    expect(w.get('[data-testid=overview-no-calls]').text()).toContain(i18n.global.t('overview.noCharges'))
     expect(w.text()).not.toContain(i18n.global.t('overview.firstRunTitleTwo'))
   })
 
