@@ -687,7 +687,8 @@ func (s *HostedSelfOnboardService) submitAntigravity(
 		extra[antigravity.ExtraKeyEmail] = email
 	}
 	// Best-effort LoadCodeAssist metadata enrichment (never blocks onboarding).
-	if lca, lcaErr := s.antigravityOAuthClient.LoadCodeAssist(exchangeCtx, rfResp.AccessToken, proxyURL); lcaErr == nil && lca != nil {
+	lcaCtx := withAntigravityIdentityUserAgent(exchangeCtx, googleID, 0)
+	if lca, lcaErr := s.antigravityOAuthClient.LoadCodeAssist(lcaCtx, rfResp.AccessToken, proxyURL); lcaErr == nil && lca != nil {
 		applyLoadCodeAssistExtra(extra, lca)
 	}
 
@@ -842,7 +843,7 @@ func (s *HostedSelfOnboardService) submitGrok(
 		return nil, ErrSelfOnboardExchangeFailed.WithMetadata(map[string]string{"correlation_id": correlationID})
 	}
 
-	sub, subErr := s.grokOAuthClient.FetchUserSubscription(pollCtx, tokResp.AccessToken, proxyURL)
+	sub, subErr := s.grokOAuthClient.FetchUserSubscription(withGrokNormalizedIdentity(pollCtx), tokResp.AccessToken, proxyURL)
 	if subErr != nil || sub == nil || strings.TrimSpace(sub.UserID) == "" {
 		s.log(ctx).Warn("hosted self-onboard grok identity missing",
 			zap.String("stage", "userinfo"),

@@ -1316,7 +1316,8 @@ func (s *GrokGatewayService) attemptInference(
 			cancelUpstream()
 			return grokAttemptOutcome{stopRetry: true, err: newGrokGatewayError(http.StatusInternalServerError, "api_error", "Failed to build upstream request")}
 		}
-		grok.BuildUpstreamHeaders(httpReq.Header, req.Headers, accessToken, false)
+		identityOverride := resolveGrokOutboundIdentityOverride()
+		grok.BuildUpstreamHeadersWithIdentity(httpReq.Header, req.Headers, accessToken, false, identityOverride)
 
 		stopHeaderCancel := context.AfterFunc(reqCtx, cancelUpstream)
 		*totalAttempts++
@@ -1356,6 +1357,15 @@ func (s *GrokGatewayService) attemptInference(
 
 		switch statusCode {
 		case http.StatusUpgradeRequired: // 426: version gate — pass straight through WITHOUT penalizing or switching account!
+			if identityOverride != nil {
+				slog.Warn("grok_gateway.normalized_version_rejected_426",
+					"request_id", req.RequestID,
+					"account_id", fresh.ID,
+					"endpoint", req.UpstreamPath,
+					"normalized_identifier", identityOverride.ClientIdentifier,
+					"normalized_version", identityOverride.ClientVersion,
+				)
+			}
 			return grokAttemptOutcome{
 				stopRetry: true,
 				err:       buildGrokPassthroughError(statusCode, "upgrade_required", "Grok CLI version is outdated; please upgrade", respHeaders, errBody),
@@ -2131,7 +2141,8 @@ func (s *GrokGatewayService) attemptControlAccount(
 		if err != nil {
 			return nil, true, newGrokGatewayError(http.StatusInternalServerError, "api_error", "Failed to build upstream request")
 		}
-		grok.BuildUpstreamHeaders(httpReq.Header, req.Headers, accessToken, true)
+		identityOverride := resolveGrokOutboundIdentityOverride()
+		grok.BuildUpstreamHeadersWithIdentity(httpReq.Header, req.Headers, accessToken, true, identityOverride)
 
 		*totalAttempts++
 		resp, err := httpClient.Do(httpReq)
@@ -2180,6 +2191,15 @@ func (s *GrokGatewayService) attemptControlAccount(
 
 		switch statusCode {
 		case http.StatusUpgradeRequired:
+			if identityOverride != nil {
+				slog.Warn("grok_gateway.normalized_version_rejected_426",
+					"request_id", req.RequestID,
+					"account_id", fresh.ID,
+					"endpoint", req.UpstreamPath,
+					"normalized_identifier", identityOverride.ClientIdentifier,
+					"normalized_version", identityOverride.ClientVersion,
+				)
+			}
 			return nil, true, buildGrokPassthroughError(statusCode, "upgrade_required", "Grok CLI version is outdated; please upgrade", respHeaders, errBody)
 
 		case http.StatusUnauthorized:

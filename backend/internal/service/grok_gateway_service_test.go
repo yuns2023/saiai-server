@@ -471,49 +471,67 @@ func TestGrokGateway_BillingFallbackToCostInUSDTicksOnlyWhenUnpriced(t *testing.
 }
 
 func TestGrokGateway_426UpgradeRequiredPassthroughWithoutPenaltyOrFailover(t *testing.T) {
-	var hits atomic.Int64
-	var seenVersion string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		seenVersion = r.Header.Get("x-grok-client-version")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUpgradeRequired)
-		_, _ = io.WriteString(w, `{"error":"Your Grok CLI version (0.2.5) is outdated. Please update to version 1.0.13 or later"}`)
-	}))
-	defer upstream.Close()
-
-	acc1 := makeMarkedGrokAccount(201, []int64{10}, 1, "tok-1")
-	acc2 := makeMarkedGrokAccount(202, []int64{10}, 1, "tok-2")
-	svc, repo, _, _, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc1, acc2)
-
-	hdr := http.Header{}
-	hdr.Set("x-grok-client-version", "0.2.5")
-
-	rec := httptest.NewRecorder()
-	err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
-		EndpointKind:    grok.EndpointResponses,
-		InboundEndpoint: grok.EndpointPathResponses,
-		UpstreamPath:    grok.PathResponses,
-		APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
-		User:            &User{ID: 7},
-		GroupID:         10,
-		RawBody:         []byte(`{"model":"grok-4.7"}`),
-		Headers:         hdr,
-		RequestedModel:  "grok-4.7",
-		RequestID:       "req-426",
-		Writer:          rec,
+	t.Cleanup(func() {
+		domain.SetGrokClientIdentity(domain.DefaultGrokClientIdentity())
 	})
-	require.Error(t, err)
-	var gwErr *GrokGatewayError
-	require.ErrorAs(t, err, &gwErr)
-	require.Equal(t, http.StatusUpgradeRequired, gwErr.Status)
-	require.Contains(t, string(gwErr.RawBody), "outdated")
-	require.Equal(t, "0.2.5", seenVersion)
-	require.Equal(t, int64(1), hits.Load(), "426 must NOT switch/retry another upstream account")
-	_, rl1 := repo.getRateLimit(201)
-	_, rl2 := repo.getRateLimit(202)
-	require.False(t, rl1, "426 must NOT rate limit account 1")
-	require.False(t, rl2, "426 must NOT rate limit account 2")
+
+	runCase := func(t *testing.T, normalize bool, wantVersion string) {
+		domain.SetGrokClientIdentity(domain.GrokClientIdentity{
+			NormalizeEnabled: normalize,
+			ClientIdentifier: grok.DefaultClientIdentifier,
+			ClientVersion:    grok.DefaultClientVersion,
+		})
+		var hits atomic.Int64
+		var seenVersion string
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			seenVersion = r.Header.Get("x-grok-client-version")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			_, _ = io.WriteString(w, `{"error":"Your Grok CLI version (0.2.5) is outdated. Please update to version 1.0.13 or later"}`)
+		}))
+		defer upstream.Close()
+
+		acc1 := makeMarkedGrokAccount(201, []int64{10}, 1, "tok-1")
+		acc2 := makeMarkedGrokAccount(202, []int64{10}, 1, "tok-2")
+		svc, repo, _, _, _, _ := newTestGrokGatewayEnv(t, upstream.URL, acc1, acc2)
+
+		hdr := http.Header{}
+		hdr.Set("x-grok-client-version", "0.2.5")
+
+		rec := httptest.NewRecorder()
+		err := svc.HandleInference(context.Background(), &GrokInferenceRequest{
+			EndpointKind:    grok.EndpointResponses,
+			InboundEndpoint: grok.EndpointPathResponses,
+			UpstreamPath:    grok.PathResponses,
+			APIKey:          &APIKey{ID: 1, UserID: 7, GroupID: ptrInt64(10), Group: &Group{ID: 10, Platform: PlatformGrok, Status: StatusActive, RateMultiplier: 1}},
+			User:            &User{ID: 7},
+			GroupID:         10,
+			RawBody:         []byte(`{"model":"grok-4.7"}`),
+			Headers:         hdr,
+			RequestedModel:  "grok-4.7",
+			RequestID:       "req-426",
+			Writer:          rec,
+		})
+		require.Error(t, err)
+		var gwErr *GrokGatewayError
+		require.ErrorAs(t, err, &gwErr)
+		require.Equal(t, http.StatusUpgradeRequired, gwErr.Status)
+		require.Contains(t, string(gwErr.RawBody), "outdated")
+		require.Equal(t, wantVersion, seenVersion)
+		require.Equal(t, int64(1), hits.Load(), "426 must NOT switch/retry another upstream account")
+		_, rl1 := repo.getRateLimit(201)
+		_, rl2 := repo.getRateLimit(202)
+		require.False(t, rl1, "426 must NOT rate limit account 1")
+		require.False(t, rl2, "426 must NOT rate limit account 2")
+	}
+
+	t.Run("normalized_default_emits_configured_version", func(t *testing.T) {
+		runCase(t, true, grok.DefaultClientVersion)
+	})
+	t.Run("passthrough_when_normalization_disabled", func(t *testing.T) {
+		runCase(t, false, "0.2.5")
+	})
 }
 
 func TestGrokGateway_429RateLimitsAccountAndFailsOver(t *testing.T) {

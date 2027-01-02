@@ -619,7 +619,16 @@ func (s *AntigravityOAuthService) CreateAccountFromOAuth(ctx context.Context, in
 	}
 
 	// Step 4: LoadCodeAssist (degradable on create).
-	lca, lcaErr := s.client.LoadCodeAssist(flowCtx, rfResp.AccessToken, proxyURL)
+	// When FetchUserInfo fails or omits Google ID, persist a stable client seed
+	// so onboarding LoadCodeAssist and all post-save traffic share one OS/Arch.
+	identitySeed, _ := extra[antigravity.ExtraKeyGoogleID].(string)
+	identitySeed = strings.TrimSpace(identitySeed)
+	if identitySeed == "" {
+		identitySeed = "seed-" + randomShortHex()
+		extra[antigravity.ExtraKeyClientSeed] = identitySeed
+	}
+	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, identitySeed, 0)
+	lca, lcaErr := s.client.LoadCodeAssist(lcaCtx, rfResp.AccessToken, proxyURL)
 	if lcaErr != nil {
 		slog.Warn("antigravity_oauth.create_load_code_assist_failed", "error", lcaErr)
 		warnings = append(warnings, AntigravityWarningLoadCodeAssistUnavailable)
@@ -762,7 +771,15 @@ func (s *AntigravityOAuthService) ReauthAccount(ctx context.Context, accountID i
 	}
 
 	// Step 4: LoadCodeAssist (degradable).
-	lca, lcaErr := s.client.LoadCodeAssist(flowCtx, rfResp.AccessToken, proxyURL)
+	reauthSeed := strings.TrimSpace(existing.GetExtraString(antigravity.ExtraKeyClientSeed))
+	if reauthSeed == "" {
+		reauthSeed = expectedGoogleID
+	}
+	if reauthSeed == "" && fetchedUserInfo != nil {
+		reauthSeed = strings.TrimSpace(fetchedUserInfo.ID)
+	}
+	lcaCtx := withAntigravityIdentityUserAgent(flowCtx, reauthSeed, accountID)
+	lca, lcaErr := s.client.LoadCodeAssist(lcaCtx, rfResp.AccessToken, proxyURL)
 	if lcaErr != nil {
 		slog.Warn("antigravity_oauth.reauth_load_code_assist_failed", "account_id", accountID, "error", lcaErr)
 		warnings = append(warnings, AntigravityWarningLoadCodeAssistUnavailable)
@@ -1372,7 +1389,7 @@ func (s *AntigravityOAuthService) LoadCodeAssistForAccount(ctx context.Context, 
 		}
 		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
-	return s.client.LoadCodeAssist(ctx, accessToken, proxyURL)
+	return s.client.LoadCodeAssist(withAntigravityAccountUserAgent(ctx, account), accessToken, proxyURL)
 }
 
 // RetrieveQuotaForAccount fetches Cloud Code quota summary using the account's
@@ -1392,9 +1409,10 @@ func (s *AntigravityOAuthService) RetrieveQuotaForAccount(ctx context.Context, a
 		}
 		return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
+	callCtx := withAntigravityAccountUserAgent(ctx, account)
 	projectID := strings.TrimSpace(account.GetExtraString(antigravity.ExtraKeyProjectID))
 	if projectID == "" {
-		lca, lcaErr := s.client.LoadCodeAssist(ctx, accessToken, proxyURL)
+		lca, lcaErr := s.client.LoadCodeAssist(callCtx, accessToken, proxyURL)
 		if lcaErr != nil {
 			return nil, lcaErr
 		}
@@ -1423,7 +1441,7 @@ func (s *AntigravityOAuthService) RetrieveQuotaForAccount(ctx context.Context, a
 			return nil, &antigravity.OAuthError{Kind: antigravity.ErrKindTransient, SafeMessage: "antigravity project_id unavailable from loadCodeAssist"}
 		}
 	}
-	return s.client.RetrieveUserQuotaSummary(ctx, accessToken, projectID, proxyURL)
+	return s.client.RetrieveUserQuotaSummary(callCtx, accessToken, projectID, proxyURL)
 }
 
 func (s *AntigravityOAuthService) consumeSession(ctx context.Context, sessionID, state string) (*AntigravityOAuthSession, error) {

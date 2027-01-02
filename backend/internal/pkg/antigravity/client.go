@@ -340,8 +340,12 @@ func (c *Client) LoadCodeAssist(ctx context.Context, accessToken, proxyURL strin
 	if err != nil {
 		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build loadCodeAssist request"}
 	}
+	ua := RequestUserAgentFromContext(ctx)
+	if ua == "" {
+		ua = c.userAgent
+	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
-	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("X-Aicode-Account-Track", DefaultAccountTrack)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -379,8 +383,12 @@ func (c *Client) RetrieveUserQuotaSummary(ctx context.Context, accessToken, proj
 	if err != nil {
 		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build quota summary request"}
 	}
+	ua := RequestUserAgentFromContext(ctx)
+	if ua == "" {
+		ua = c.userAgent
+	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
-	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("X-Aicode-Account-Track", DefaultAccountTrack)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")

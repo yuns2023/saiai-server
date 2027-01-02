@@ -51,11 +51,12 @@ const (
 
 // OAuth-owned Account.Extra metadata keys preserved across ordinary admin edits.
 const (
-	ExtraKeyGoogleID  = "antigravity_google_id"
-	ExtraKeyEmail     = "antigravity_email"
-	ExtraKeyProjectID = "antigravity_project_id"
-	ExtraKeyTierID    = "antigravity_tier_id"
-	ExtraKeyTierName  = "antigravity_tier_name"
+	ExtraKeyGoogleID   = "antigravity_google_id"
+	ExtraKeyEmail      = "antigravity_email"
+	ExtraKeyProjectID  = "antigravity_project_id"
+	ExtraKeyTierID     = "antigravity_tier_id"
+	ExtraKeyTierName   = "antigravity_tier_name"
+	ExtraKeyClientSeed = "antigravity_client_seed"
 )
 
 // OAuthOwnedExtraKeys lists every Extra key managed solely by Antigravity OAuth.
@@ -65,12 +66,13 @@ var OAuthOwnedExtraKeys = []string{
 	ExtraKeyProjectID,
 	ExtraKeyTierID,
 	ExtraKeyTierName,
+	ExtraKeyClientSeed,
 }
 
 // IsOAuthOwnedExtraKey reports whether key is managed exclusively by Antigravity OAuth.
 func IsOAuthOwnedExtraKey(key string) bool {
 	switch key {
-	case ExtraKeyGoogleID, ExtraKeyEmail, ExtraKeyProjectID, ExtraKeyTierID, ExtraKeyTierName:
+	case ExtraKeyGoogleID, ExtraKeyEmail, ExtraKeyProjectID, ExtraKeyTierID, ExtraKeyTierName, ExtraKeyClientSeed:
 		return true
 	default:
 		return false
