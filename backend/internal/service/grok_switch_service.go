@@ -72,10 +72,10 @@ var ErrGrokClientIdentityInvalid = errors.New("grok client identity: invalid cli
 func ParseGrokClientIdentity(values map[string]string) GrokClientIdentity {
 	norm := domain.DefaultGrokClientIdentity()
 	if raw, ok := values[SettingKeyGrokUANormalizeEnabled]; ok {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "false" {
+		switch strings.TrimSpace(raw) {
+		case "false":
 			norm.NormalizeEnabled = false
-		} else if trimmed == "true" {
+		case "true":
 			norm.NormalizeEnabled = true
 		}
 	}
@@ -268,11 +268,16 @@ func (s *GrokSwitchService) Refresh(ctx context.Context) error {
 }
 
 func (s *GrokSwitchService) refresh(ctx context.Context) (GrokSwitches, bool, error) {
+	if s == nil {
+		prevEff := domain.CurrentGrokSwitches()
+		domain.SetGrokSwitches(GrokSwitches{})
+		return GrokSwitches{}, prevEff.UserVisibleEnabled, fmt.Errorf("grok switches: no setting repository")
+	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grokSwitchReadTimeout)
 	defer cancel()
 	s.mu.Lock()
 	prevEff := domain.CurrentGrokSwitches()
-	if s == nil || s.settingRepo == nil {
+	if s.settingRepo == nil {
 		domain.SetGrokSwitches(GrokSwitches{})
 		userVisibleChanged := prevEff.UserVisibleEnabled
 		s.mu.Unlock()

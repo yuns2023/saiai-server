@@ -72,10 +72,10 @@ var ErrAntigravityClientIdentityInvalid = errors.New("antigravity client identit
 func ParseAntigravityClientIdentity(values map[string]string) AntigravityClientIdentity {
 	norm := domain.DefaultAntigravityClientIdentity()
 	if raw, ok := values[SettingKeyAntigravityUANormalizeEnabled]; ok {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "false" {
+		switch strings.TrimSpace(raw) {
+		case "false":
 			norm.NormalizeEnabled = false
-		} else if trimmed == "true" {
+		case "true":
 			norm.NormalizeEnabled = true
 		}
 	}
@@ -274,11 +274,16 @@ func (s *AntigravitySwitchService) Refresh(ctx context.Context) error {
 // refresh is Refresh returning the stored state it read and published, and
 // whether the effective UserVisibleEnabled state changed.
 func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwitches, bool, error) {
+	if s == nil {
+		prevEff := domain.CurrentAntigravitySwitches()
+		domain.SetAntigravitySwitches(AntigravitySwitches{})
+		return AntigravitySwitches{}, prevEff.UserVisibleEnabled, fmt.Errorf("antigravity switches: no setting repository")
+	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
 	defer cancel()
 	s.mu.Lock()
 	prevEff := domain.CurrentAntigravitySwitches()
-	if s == nil || s.settingRepo == nil {
+	if s.settingRepo == nil {
 		domain.SetAntigravitySwitches(AntigravitySwitches{})
 		userVisibleChanged := prevEff.UserVisibleEnabled
 		s.mu.Unlock()
