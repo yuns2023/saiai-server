@@ -44,12 +44,21 @@ const loading = ref(true)
 const failed = ref(false)
 const creating = ref(route.query.new === '1')
 const editing = ref<number | null>(null)
+/** Snapshot of the row currently being edited so clearing a cross-page filter never unmounts unsaved edits. */
+const editingKey = ref<ApiKey | null>(null)
 /**
  * Bumped on every open / close of an edit form (sync): a save answer only closes or annotates the form it came
  * from. Save A, then open B (or close and reopen A): A's late answer leaves the newer form alone.
  */
 let editSession = 0
-watch(editing, () => editSession++, { flush: 'sync' })
+watch(
+  editing,
+  (id) => {
+    editSession++
+    if (id === null) editingKey.value = null
+  },
+  { flush: 'sync' }
+)
 const connecting = ref<number | null>(null)
 const revealed = ref<Set<number>>(new Set())
 const busy = ref(false)
@@ -171,14 +180,14 @@ const displayTotal = computed(() => (usingClientFilterPaging.value ? filteredKey
 const displayPages = computed(() => (usingClientFilterPaging.value ? Math.max(1, Math.ceil(filteredKeys.value.length / PAGE_SIZE)) : pages.value))
 const displayPage = computed(() => (usingClientFilterPaging.value ? Math.min(filterPage.value, displayPages.value) : page.value))
 const displayKeys = computed(() => {
-  if (!usingClientFilterPaging.value) return filteredKeys.value
-  const start = (displayPage.value - 1) * PAGE_SIZE
-  const slice = filteredKeys.value.slice(start, start + PAGE_SIZE)
-  if (editing.value != null && !slice.some((k) => k.id === editing.value)) {
-    const edited = filteredKeys.value.find((k) => k.id === editing.value)
-    if (edited) return [edited, ...slice]
+  const base = usingClientFilterPaging.value
+    ? filteredKeys.value.slice((displayPage.value - 1) * PAGE_SIZE, displayPage.value * PAGE_SIZE)
+    : filteredKeys.value
+  if (editing.value != null && !base.some((k) => k.id === editing.value)) {
+    const edited = filteredKeys.value.find((k) => k.id === editing.value) ?? editingKey.value
+    if (edited) return [edited, ...base]
   }
-  return slice
+  return base
 })
 
 watch([platformFilter, searchQuery, hideInactive], () => {
@@ -492,6 +501,12 @@ async function loadKeys(p = page.value): Promise<void> {
     listReads--
   }
   if (seq !== listSeq) return // a newer page request superseded this one
+  // Deleting an item from another page (or concurrent deletion) can leave a non-first server page empty even
+  // while earlier pages still have keys; clamp back to the last valid page instead of showing an empty list.
+  if (list.items.length === 0 && (list.total || 0) > 0 && p > 1) {
+    const clamped = Math.max(1, Math.min(p - 1, list.pages || 1))
+    return loadKeys(clamped)
+  }
   nowMs.value = serverNow()
   keys.value = list.items.flatMap((k) => {
     const w = localWrites.get(k.id)
@@ -610,9 +625,9 @@ async function refreshPending(): Promise<void> {
   }
 }
 
-/** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
+/** A shown full key stays shown only while its row is on the visible page (another page or a deleted key forgets it). */
 function keepRevealed(): void {
-  const listed = new Set((allKeysForFilter.value ?? keys.value).map((k) => k.id))
+  const listed = new Set(displayKeys.value.map((k) => k.id))
   if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
@@ -638,6 +653,7 @@ async function goPage(p: number): Promise<void> {
   connecting.value = null
   if (usingClientFilterPaging.value) {
     filterPage.value = p
+    keepRevealed()
     return
   }
   try {
@@ -782,10 +798,22 @@ async function confirmDelete(): Promise<void> {
   try {
     await keysApi.remove(k.id)
     noteWrite(k.id, null)
+    if (editing.value === k.id) editing.value = null
     keys.value = keys.value.filter((x) => x.id !== k.id)
-    invalidateFilterCache()
+    // Keep any already-fetched full-list cache minus the deleted key until loadKeys succeeds so a refresh failure
+    // does not silently drop cross-page filter results.
+    if (allKeysForFilter.value !== null) {
+      allKeysForFilter.value = allKeysForFilter.value.filter((x) => x.id !== k.id)
+    }
     keepRevealed()
-    await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
+    const targetPage = keys.value.length || page.value === 1 ? page.value : page.value - 1
+    const refreshed = await loadKeys(targetPage).then(
+      () => true,
+      () => false
+    )
+    if (!refreshed && hasActiveFilters.value && pages.value > 1 && allKeysForFilter.value === null) {
+      filterFailed.value = true
+    }
     toDelete.value = null
     app.notify('ok', t('keys.deleted', { name: k.name }))
   } catch (e) {
@@ -836,7 +864,16 @@ function statusTags(k: ApiKey): Array<{ cls: string; text: string; id: string }>
 function openRow(kind: 'edit' | 'connect', id: number): void {
   editError.value = null
   if (kind === 'edit') {
-    editing.value = editing.value === id ? null : id
+    if (editing.value === id) {
+      editing.value = null
+    } else {
+      editingKey.value =
+        displayKeys.value.find((k) => k.id === id) ??
+        allKeysForFilter.value?.find((k) => k.id === id) ??
+        keys.value.find((k) => k.id === id) ??
+        null
+      editing.value = id
+    }
     connecting.value = null
   } else {
     connecting.value = connecting.value === id ? null : id

@@ -226,8 +226,12 @@ describe('KeysView filter bar regressions', () => {
   const PagerStub = defineComponent({
     props: { page: Number, pages: Number, total: Number },
     emits: ['go'],
-    setup(p) {
-      return () => h('div', { 'data-testid': 'pager-stub', 'data-page': String(p.page), 'data-pages': String(p.pages), 'data-total': String(p.total) })
+    setup(p, { emit }) {
+      return () =>
+        h('div', { 'data-testid': 'pager-stub', 'data-page': String(p.page), 'data-pages': String(p.pages), 'data-total': String(p.total) }, [
+          h('button', { type: 'button', 'data-testid': 'pager-prev', onClick: () => emit('go', (p.page ?? 1) - 1) }, 'prev'),
+          h('button', { type: 'button', 'data-testid': 'pager-next', onClick: () => emit('go', (p.page ?? 1) + 1) }, 'next')
+        ])
     }
   })
 
@@ -371,5 +375,174 @@ describe('KeysView filter bar regressions', () => {
     expect(w.get('li').text()).toContain('NeedleOnPage2')
     expect(w.get('[data-testid=pager-stub]').attributes('data-total')).toBe('1')
     expect(w.get('[data-testid=pager-stub]').attributes('data-pages')).toBe('1')
+  })
+
+  it('deleting a page-1 key while on server page 2 (21 -> 20 keys) clamps back to page 1 instead of showing empty list', async () => {
+    let store = Array.from({ length: 21 }, (_, i) => ({
+      ...key(i + 1, normal),
+      name: i === 0 ? 'PageOneTarget' : `item-${i + 1}`
+    })) as ApiKey[]
+
+    api.list.mockReset().mockImplementation(async (p: number, size: number) => {
+      const start = (p - 1) * size
+      return {
+        items: store.slice(start, start + size),
+        page: p,
+        pages: Math.max(1, Math.ceil(store.length / size)),
+        total: store.length
+      }
+    })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    api.remove.mockReset().mockImplementation(async (id: number) => {
+      store = store.filter((k) => k.id !== id)
+    })
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, {
+      attachTo: document.body,
+      global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub, ConfirmDialog: DialogStub } }
+    })
+    await flushPromises()
+
+    // Navigate to server page 2 (1 item: item-21).
+    await w.get('[data-testid=pager-next]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('li')).toHaveLength(1)
+
+    // Search for PageOneTarget (from page 1) and delete it.
+    await w.get('[data-testid=keys-filter-search]').setValue('PageOneTarget')
+    await flushPromises()
+    expect(w.findAll('li')).toHaveLength(1)
+    await w.get('[data-testid=key-more-1]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=key-delete]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+
+    // Clear search: all 20 remaining keys on clamped page 1 are shown (not empty).
+    await w.get('[data-testid=keys-filter-reset]').trigger('click')
+    await flushPromises()
+    expect(w.findAll('li')).toHaveLength(20)
+  })
+
+  it('clearing a cross-page search keeps an off-page key edit form mounted with its unsaved draft', async () => {
+    const all25 = Array.from({ length: 25 }, (_, i) => ({
+      ...key(i + 1, normal),
+      name: i === 23 ? 'OffPageEditTarget' : `item-${i + 1}`
+    })) as ApiKey[]
+
+    api.list.mockReset().mockImplementation(async (p: number, size: number) => {
+      const start = (p - 1) * size
+      return {
+        items: all25.slice(start, start + size),
+        page: p,
+        pages: Math.ceil(all25.length / size),
+        total: all25.length
+      }
+    })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } } })
+    await flushPromises()
+
+    await w.get('[data-testid=keys-filter-search]').setValue('OffPageEditTarget')
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
+    await w.get('form [data-testid=key-name]').setValue('draft-across-pages')
+
+    // Clearing the filter switches back to page 1 (keys 1..20), yet key 24's edit form stays mounted.
+    await w.get('[data-testid=keys-filter-search]').setValue('')
+    await flushPromises()
+    expect(w.find('form').exists()).toBe(true)
+    expect((w.get('form [data-testid=key-name]').element as HTMLInputElement).value).toBe('draft-across-pages')
+  })
+
+  it('changing filtered pages masks revealed API keys when navigating away and back', async () => {
+    const all25 = Array.from({ length: 25 }, (_, i) => ({
+      ...key(i + 1, normal),
+      name: `match-${i + 1}`
+    })) as ApiKey[]
+
+    api.list.mockReset().mockImplementation(async (p: number, size: number) => {
+      const start = (p - 1) * size
+      return {
+        items: all25.slice(start, start + size),
+        page: p,
+        pages: Math.ceil(all25.length / size),
+        total: all25.length
+      }
+    })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, {
+      attachTo: document.body,
+      global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } }
+    })
+    await flushPromises()
+
+    await w.get('[data-testid=keys-filter-search]').setValue('match-')
+    await flushPromises()
+    await w.get('[data-testid=key-more-1]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=key-reveal]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=key-full]').exists()).toBe(true)
+
+    // Move to filtered page 2 and back to page 1: key 1 must be masked again.
+    await w.get('[data-testid=pager-next]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=pager-prev]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=key-full]').exists()).toBe(false)
+  })
+
+  it('if post-delete refresh fails while filtered across pages, cached cross-page results remain usable minus the deleted key', async () => {
+    const all25 = Array.from({ length: 25 }, (_, i) => ({
+      ...key(i + 1, normal),
+      name: i === 23 ? 'KeepMePage2' : i === 22 ? 'DeleteMePage2' : `item-${i + 1}`
+    })) as ApiKey[]
+
+    let failRefresh = false
+    api.list.mockReset().mockImplementation(async (p: number, size: number) => {
+      if (failRefresh) throw new Error('network down')
+      const start = (p - 1) * size
+      return {
+        items: all25.slice(start, start + size),
+        page: p,
+        pages: Math.ceil(all25.length / size),
+        total: all25.length
+      }
+    })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    api.remove.mockReset().mockResolvedValue(undefined)
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, {
+      attachTo: document.body,
+      global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub, ConfirmDialog: DialogStub } }
+    })
+    await flushPromises()
+
+    await w.get('[data-testid=keys-filter-search]').setValue('Page2')
+    await flushPromises()
+    expect(w.findAll('li')).toHaveLength(2)
+
+    failRefresh = true
+    await w.get('[data-testid=key-more-23]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=key-delete]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+
+    expect(w.findAll('li')).toHaveLength(1)
+    expect(w.get('li').text()).toContain('KeepMePage2')
   })
 })
