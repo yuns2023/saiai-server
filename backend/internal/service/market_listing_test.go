@@ -311,9 +311,13 @@ type fakeMarketRepo struct {
 	tierQueries  []string
 	cooldowns    []int
 	nextAsk      *time.Time
-	askIntervals []int
-	askRank      *MarketAskRank
-	rankQueries  [][2]int64
+	askIntervals      []int
+	askRank           *MarketAskRank
+	rankQueries       [][2]int64
+	activePlans       []string
+	nextPlanChange    *time.Time
+	lastPlanChange    *MarketOwnerPlanChangeParams
+	planChangeErr     error
 }
 
 func (f *fakeMarketRepo) GetListing(context.Context, int64) (*MarketListing, error) {
@@ -338,6 +342,9 @@ func (f *fakeMarketRepo) ListPlanTierOptions(_ context.Context, plan, _ string, 
 	copy(out, f.tiers)
 	return out, nil
 }
+func (f *fakeMarketRepo) ListActiveMarketPlans(context.Context, string, bool) ([]string, error) {
+	return append([]string(nil), f.activePlans...), nil
+}
 func (f *fakeMarketRepo) HasAdminMembership(context.Context, int64, int64) (bool, error) {
 	return false, nil
 }
@@ -347,6 +354,9 @@ func (f *fakeMarketRepo) ListAdminMemberGroupIDs(context.Context, int64, []int64
 func (f *fakeMarketRepo) NextOwnerSwitchAt(_ context.Context, _ int64, hours int) (*time.Time, error) {
 	f.cooldowns = append(f.cooldowns, hours)
 	return f.nextSwitch, nil
+}
+func (f *fakeMarketRepo) NextOwnerPlanChangeAt(context.Context, int64, int) (*time.Time, error) {
+	return f.nextPlanChange, nil
 }
 func (f *fakeMarketRepo) NextAskChangeAt(_ context.Context, _ int64, minutes int) (*time.Time, error) {
 	f.askIntervals = append(f.askIntervals, minutes)
@@ -378,6 +388,15 @@ func (f *fakeMarketRepo) OwnerSet(_ context.Context, p MarketOwnerSetParams) (*M
 			return nil, err
 		}
 	}
+	return f.listing, nil
+}
+func (f *fakeMarketRepo) OwnerChangePlan(_ context.Context, p MarketOwnerPlanChangeParams) (*MarketListing, error) {
+	f.lastPlanChange = &p
+	if f.planChangeErr != nil {
+		return nil, f.planChangeErr
+	}
+	mp := MarketPlanForKind(p.PlanKind)
+	f.listing.Plan = &mp
 	return f.listing, nil
 }
 

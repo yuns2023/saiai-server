@@ -25,9 +25,14 @@ type ownerMarketRepo struct {
 	sets      int
 	lastSet   service.MarketOwnerSetParams
 	setErr    error
-	next      *time.Time
-	sessionAt *time.Time
-	askRank   *service.MarketAskRank
+	next          *time.Time
+	nextPlan      *time.Time
+	planLocked    bool
+	activePlans   []string
+	lastPlan      service.MarketOwnerPlanChangeParams
+	planErr       error
+	sessionAt     *time.Time
+	askRank       *service.MarketAskRank
 }
 
 func (r *ownerMarketRepo) OwnerAskRank(_ context.Context, owner, accountID int64) (*service.MarketAskRank, error) {
@@ -44,6 +49,9 @@ func (r *ownerMarketRepo) account() *service.Account {
 	if r.sessionAt != nil {
 		a.SessionWindowEnd = r.sessionAt
 		a.Extra["session_window_utilization"] = 0.5
+	}
+	if r.planLocked {
+		a.Extra[service.MarketPlanLockedExtraKey] = true
 	}
 	return a
 }
@@ -72,8 +80,32 @@ func (r *ownerMarketRepo) ListPlanTierOptions(context.Context, string, string, *
 	return []service.MarketTierOption{{GroupID: 3, Name: "T2-Max", RateMultiplier: 0.3, Plan: &plan, Available: true}}, nil
 }
 
+func (r *ownerMarketRepo) ListActiveMarketPlans(context.Context, string, bool) ([]string, error) {
+	if r.activePlans != nil {
+		return r.activePlans, nil
+	}
+	return []string{"pro", "max"}, nil
+}
+
 func (r *ownerMarketRepo) NextOwnerSwitchAt(context.Context, int64, int) (*time.Time, error) {
 	return r.next, nil
+}
+
+func (r *ownerMarketRepo) NextOwnerPlanChangeAt(context.Context, int64, int) (*time.Time, error) {
+	return r.nextPlan, nil
+}
+
+func (r *ownerMarketRepo) OwnerChangePlan(ctx context.Context, p service.MarketOwnerPlanChangeParams) (*service.MarketListing, error) {
+	if _, err := r.GetOwnedAccountFacts(ctx, p.OwnerUserID, p.AccountID); err != nil {
+		return nil, err
+	}
+	r.lastPlan = p
+	if r.planErr != nil {
+		return nil, r.planErr
+	}
+	mp := service.MarketPlanForKind(p.PlanKind)
+	r.listing.Plan = &mp
+	return r.listing, nil
 }
 
 func (r *ownerMarketRepo) OwnerSet(ctx context.Context, p service.MarketOwnerSetParams) (*service.MarketListing, error) {
@@ -109,6 +141,7 @@ func newOwnerMarketRouter(repo *ownerMarketRepo, userID int64) *gin.Engine {
 	})
 	r.GET("/hosted/owned-accounts/:id/market", h.Get)
 	r.PUT("/hosted/owned-accounts/:id/market", h.Put)
+	r.PUT("/hosted/owned-accounts/:id/market/plan", h.PutPlan)
 	return r
 }
 
@@ -138,8 +171,8 @@ func TestOwnerMarketHandlerJSONAndAuth(t *testing.T) {
 		Data json.RawMessage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.Equal(t, []string{"account_id", "allowed_tiers", "ask_rank", "ask_rank_total", "ask_rate", "can_list", "can_unlist", "cooldown_hours",
-		"free_pricing_enabled", "market_enabled", "mode", "next_ask_change_at", "next_switch_at", "owner_share_rate", "plan", "selected_group_id",
+	require.Equal(t, []string{"account_id", "allowed_tiers", "ask_rank", "ask_rank_total", "ask_rate", "available_plan_kinds", "can_change_plan", "can_list", "can_unlist", "cooldown_hours",
+		"free_pricing_enabled", "market_enabled", "mode", "next_ask_change_at", "next_plan_change_at", "next_switch_at", "owner_share_rate", "plan", "plan_change_cooldown_hours", "plan_locked", "selected_group_id",
 		"status", "unavailable_reasons", "upstream_windows", "version"}, jsonKeys(t, body.Data))
 	var view struct {
 		AllowedTiers    []json.RawMessage `json:"allowed_tiers"`
@@ -222,4 +255,62 @@ func TestOwnerMarketHandlerJSONAndAuth(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), "MARKET_TIER_REQUIRED")
 	require.Empty(t, w.Header().Get("Retry-After"))
+}
+
+func TestOwnerMarketPutPlanHandler(t *testing.T) {
+	plan := "pro"
+	repo := &ownerMarketRepo{
+		owner: 7,
+		listing: &service.MarketListing{
+			AccountID:   11,
+			OwnerUserID: 7,
+			Plan:        &plan,
+			Status:      service.MarketListingStatusUnlisted,
+			Version:     1,
+		},
+	}
+
+	// Owner updates plan_kind successfully.
+	w := httptest.NewRecorder()
+	newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(`{"plan_kind":"team_premium"}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, "team_premium", repo.lastPlan.PlanKind)
+	require.Equal(t, service.DefaultMarketPlanChangeCooldownHours, repo.lastPlan.CooldownHours)
+	require.Contains(t, w.Body.String(), `"plan":"max"`)
+
+	// Missing or invalid plan_kind → 400.
+	for _, body := range []string{`{}`, `{"plan_kind":""}`, `{"plan_kind":"bogus"}`} {
+		w = httptest.NewRecorder()
+		newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(body)))
+		require.Equal(t, http.StatusBadRequest, w.Code, body)
+	}
+
+	// Non-owner → 404.
+	w = httptest.NewRecorder()
+	newOwnerMarketRouter(repo, 8).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(`{"plan_kind":"pro"}`)))
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	// Cooldown → 429 with Retry-After & next_plan_change_at metadata.
+	next := time.Date(2027, 1, 3, 2, 0, 0, 0, time.UTC)
+	repo.planErr = service.NewMarketPlanChangeCooldownError(next, 7200)
+	w = httptest.NewRecorder()
+	newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(`{"plan_kind":"pro"}`)))
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+	require.Equal(t, "7200", w.Header().Get("Retry-After"))
+	require.Contains(t, w.Body.String(), `"MARKET_PLAN_CHANGE_COOLDOWN"`)
+	require.Contains(t, w.Body.String(), `"2027-01-03T02:00:00Z"`)
+
+	// Admin lock → 403; listed state → 409 (neither carries Retry-After).
+	repo.planErr = service.ErrMarketPlanLocked
+	w = httptest.NewRecorder()
+	newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(`{"plan_kind":"pro"}`)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), `"MARKET_PLAN_LOCKED"`)
+	require.Empty(t, w.Header().Get("Retry-After"))
+
+	repo.planErr = service.ErrMarketPlanChangeRequiresUnlisted
+	w = httptest.NewRecorder()
+	newOwnerMarketRouter(repo, 7).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/hosted/owned-accounts/11/market/plan", bytes.NewBufferString(`{"plan_kind":"pro"}`)))
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.Contains(t, w.Body.String(), `"MARKET_PLAN_CHANGE_REQUIRES_UNLISTED"`)
 }

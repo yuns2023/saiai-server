@@ -23,12 +23,12 @@
  */
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMarketView } from '@/api/market'
+import { marketApi, type MarketTierOption, type OwnerMarketUpdate, type OwnerMarketView, type OwnerPlanKindOption } from '@/api/market'
 import CommunityLink from '@/components/CommunityLink.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { intlLocale } from '@/i18n'
 import { whenWithRelative } from '@/lib/format'
-import { ownerPerDollar, sellPlanName, sharePercent } from '@/lib/hosted'
+import { ownerPerDollar, planKindName, sellPlanName, sharePercent } from '@/lib/hosted'
 import { modelRateItems } from '@/lib/modelRates'
 import { useAdminContact } from '@/lib/contact'
 import {
@@ -36,12 +36,14 @@ import {
   checkAsk,
   errorAskRange,
   errorNextAskChangeAt,
+  errorNextPlanChangeAt,
   errorNextSwitchAt,
   errorReason,
   isAskChangeTooSoonError,
   isAskInvalidError,
   isAskTier,
   isCooldownError,
+  isPlanChangeCooldownError,
   isTierRequiredError,
   listPercent,
   listPercentTimes,
@@ -79,6 +81,8 @@ const props = defineProps<{
   blocked?: boolean
   /** The card's type line already names the 套餐 the listing sells under. */
   planShown?: boolean
+  /** The account's current declared plan_kind (e.g. "agy_pro", "team_standard"); null = unlabelled. */
+  currentKind?: string | null
   /** The account's name as the card titles it; the confirmations name it. */
   name?: string
 }>()
@@ -534,11 +538,125 @@ function when(iso: string): string {
 /** A price change refused as too soon: its time comes from the error, else from the view read again. */
 const askTooSoon = ref(false)
 const askTooSoonAt = ref<string | null>(null)
+const planCooldownHit = ref(false)
+const planCooldownAt = ref<string | null>(null)
+
+/* ---------- Owner self-service plan change (self-use only, 24h cooldown, admin lockable) ---------- */
+
+const planOptions = computed<OwnerPlanKindOption[]>(() => props.view.available_plan_kinds ?? [])
+const planLocked = computed(() => props.view.plan_locked === true)
+const planCooldownHours = computed(() => props.view.plan_change_cooldown_hours ?? 0)
+const nextPlanChangeAt = computed(() => {
+  const at = props.view.next_plan_change_at
+  return typeof at === 'string' && at && !Number.isNaN(Date.parse(at)) ? at : null
+})
+const planCooldownActive = computed(() => !!nextPlanChangeAt.value && Date.parse(nextPlanChangeAt.value) > nowMs.value)
+const canChangePlan = computed(
+  () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && planOptions.value.length > 0 && !planLocked.value && !planCooldownActive.value
+)
+
+const changingPlan = ref(false)
+const pickedPlanKind = ref('')
+const planChangeError = ref('')
+let planChangeVersion: number | null = null
+
+const pickedPlanOption = computed(() => planOptions.value.find((o) => o.kind === pickedPlanKind.value) ?? null)
+const pickedPlanUnchanged = computed(() => {
+  const opt = pickedPlanOption.value
+  if (!opt) return true
+  return props.currentKind === opt.kind && props.view.plan === opt.market_plan
+})
+
+function planOptionLabel(opt: OwnerPlanKindOption): string {
+  const kindLabel = planKindName(opt.kind) || opt.kind
+  if (opt.market_plan === opt.kind) return kindLabel
+  return t('market.changePlanOptionWithTier', { kind: kindLabel, plan: sellPlanName(opt.market_plan) || opt.market_plan })
+}
+
+function openChangePlan(): void {
+  if (busy.value || !canChangePlan.value) return
+  planChangeVersion = props.view.version
+  const cur = props.currentKind
+  if (cur && planOptions.value.some((o) => o.kind === cur)) {
+    pickedPlanKind.value = cur
+  } else {
+    const byMarket = planOptions.value.find((o) => o.market_plan === props.view.plan)
+    pickedPlanKind.value = byMarket?.kind ?? planOptions.value[0]?.kind ?? ''
+  }
+  planChangeError.value = ''
+  error.value = ''
+  planCooldownHit.value = false
+  planCooldownAt.value = null
+  changingPlan.value = true
+}
+
+function cancelChangePlan(): void {
+  if (sending.value) return
+  changingPlan.value = false
+  planChangeVersion = null
+}
+
+async function confirmChangePlan(): Promise<void> {
+  if (!changingPlan.value || sending.value || hosted.ownerBusy !== null) return
+  const opt = pickedPlanOption.value
+  if (!opt) return
+  if (pickedPlanUnchanged.value) {
+    planChangeError.value = t('market.changePlanSame')
+    return
+  }
+  if (planChangeVersion !== props.view.version || !canChangePlan.value) {
+    changingPlan.value = false
+    planChangeVersion = null
+    error.value = t('market.changedReconfirm')
+    return
+  }
+  sending.value = true
+  planChangeError.value = ''
+  error.value = ''
+  planCooldownHit.value = false
+  planCooldownAt.value = null
+  hosted.ownerBusy = props.view.account_id
+  const session = hosted.session()
+  hosted.beginListingWrite()
+  const accountId = props.view.account_id
+  const chosenKind = opt.kind
+  try {
+    const nextView = await marketApi.changePlan(accountId, chosenKind)
+    if (hosted.session() !== session || !mounted) return
+    if (props.apply(nextView)) {
+      app.notify('ok', t('market.changePlanDone', { kind: planKindName(chosenKind) || chosenKind }))
+    }
+  } catch (e) {
+    if (hosted.session() !== session || !mounted) return
+    if (isPlanChangeCooldownError(e)) {
+      planCooldownHit.value = true
+      planCooldownAt.value = errorNextPlanChangeAt(e)
+    } else {
+      error.value = t(marketErrorKey(e))
+    }
+    app.notify('error', errorText.value)
+    emit('reload')
+  } finally {
+    sending.value = false
+    changingPlan.value = false
+    planChangeVersion = null
+    if (hosted.session() === session) {
+      hosted.ownerBusy = null
+      if (!mounted) hosted.notifyListingChanged(accountId)
+      hosted.endListingWrite()
+      hosted.notifyMarketWritten(accountId)
+    }
+  }
+}
 
 const errorText = computed(() => {
   if (askTooSoon.value) {
     const at = askTooSoonAt.value ?? nextAskAt.value
     return at ? t('market.askTooSoon', { time: when(at) }) : t('market.askTooSoonNoTime')
+  }
+  if (planCooldownHit.value) {
+    const at = planCooldownAt.value ?? nextPlanChangeAt.value
+    return at ? t('market.planChangeCooldownHit', { time: when(at) }) : t('market.planChangeCooldownHitNoTime')
   }
   if (!cooldownHit.value) return error.value
   const at = cooldownAt.value ?? props.view.next_switch_at
@@ -797,6 +915,16 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <span v-if="state !== 'notGranted' && view.plan && !planShown" class="text-xs text-ink-3" data-testid="market-plan">
         {{ t('market.plan', { plan: sellPlanName(view.plan) }) }}
       </span>
+      <button
+        v-if="canChangePlan"
+        type="button"
+        class="btn btn-line btn-sm max-sm:min-h-11"
+        :disabled="busy"
+        data-testid="market-change-plan"
+        @click="openChangePlan"
+      >
+        {{ t('market.changePlan') }}
+      </button>
     </div>
 
     <template v-if="state === 'notGranted'">
@@ -835,6 +963,15 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       Shared with 切回自用 open (can_unlist alone decides; e.g. an ask listing while free pricing is closed):
       no "next switch" time either, it would read as a wait for the open button.
     -->
+    <p v-if="state !== 'notGranted' && planLocked" class="mt-2 text-xs text-ink-3" data-testid="market-plan-locked">
+      {{ t('market.planLockedHint') }}
+    </p>
+    <p v-else-if="state === 'shared' && planOptions.length > 1" class="mt-2 text-xs text-ink-3" data-testid="market-plan-unlist-hint">
+      {{ t('market.planChangeUnlistHint') }}
+    </p>
+    <p v-else-if="state === 'selfUse' && planCooldownActive && nextPlanChangeAt" class="mt-2 text-xs text-ink-3" data-testid="market-next-plan-change">
+      {{ t('market.nextPlanChange', { time: when(nextPlanChangeAt) }) }}
+    </p>
     <p v-if="!closedCanLeave && (nextSwitchShown || reshareRuleShown)" class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">
       <span v-if="nextSwitchShown && view.next_switch_at" data-testid="market-next-switch">{{ t('market.nextSwitch', { time: when(view.next_switch_at) }) }}</span>
       <span v-if="reshareRuleShown" data-testid="market-cooldown-rule">{{ t('market.cooldownRuleReshare', { hours: cooldown }) }}</span>
@@ -945,6 +1082,43 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
           <p class="text-ink-3" data-testid="market-reprice-rank-hint">{{ t('market.rankHint') }}</p>
         </div>
         <p v-if="modelNote(repriceModelLines)" class="text-xs text-ink-2" data-testid="market-reprice-model-rates">{{ modelNote(repriceModelLines) }}</p>
+      </div>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="changingPlan"
+      :title="t('market.changePlanTitle', { name: accountName })"
+      :body="planCooldownHours > 0 ? t('market.changePlanBody', { hours: planCooldownHours }) : t('market.changePlanBodyNoCooldown')"
+      :confirm-label="t('market.changePlanSave')"
+      :busy="busy || sending"
+      :confirm-disabled="!pickedPlanOption || pickedPlanUnchanged"
+      @confirm="confirmChangePlan"
+      @cancel="cancelChangePlan"
+    >
+      <div class="mt-4 space-y-2 text-sm" data-testid="market-plan-form">
+        <fieldset :disabled="busy || sending">
+          <legend class="label">{{ t('market.changePlanPickLabel') }}</legend>
+          <div class="mt-1 flex flex-col gap-2" role="radiogroup" :aria-label="t('market.changePlanPickLabel')">
+            <label
+              v-for="opt in planOptions"
+              :key="opt.kind"
+              class="flex cursor-pointer items-center gap-2 rounded border px-3 py-1.5 text-sm max-sm:min-h-11"
+              :class="pickedPlanKind === opt.kind ? 'border-blue bg-blue-wash' : 'border-rule'"
+              :data-testid="`market-plan-opt-${opt.kind}`"
+            >
+              <input
+                v-model="pickedPlanKind"
+                type="radio"
+                :name="`market-plan-${view.account_id}`"
+                :value="opt.kind"
+                class="accent-[var(--blue)]"
+                @change="planChangeError = ''"
+              />
+              <span>{{ planOptionLabel(opt) }}</span>
+            </label>
+          </div>
+        </fieldset>
+        <p v-if="planChangeError" class="text-xs text-seal" role="alert" data-testid="market-plan-error">{{ planChangeError }}</p>
       </div>
     </ConfirmDialog>
   </div>

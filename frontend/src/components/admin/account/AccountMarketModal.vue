@@ -50,6 +50,16 @@
         <p v-if="supportsPlanKind && kindMismatch" class="mt-1 text-xs text-amber-600 dark:text-amber-400" data-testid="market-kind-mismatch">
           {{ t('market.account.kindMismatch', { kind: planKindName(declaredKind), plan: marketPlanForKind(declaredKind) }) }}
         </p>
+        <label class="mt-3 flex cursor-pointer items-start gap-2 text-xs text-gray-700 dark:text-gray-300" data-testid="market-plan-locked-label">
+          <input
+            v-model="planLocked"
+            type="checkbox"
+            class="mt-0.5 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+            :disabled="busy"
+            data-testid="market-plan-locked"
+          />
+          <span>{{ t('market.account.planLockedLabel') }}</span>
+        </label>
       </div>
 
       <!-- Tiers of the plan (read-only) -->
@@ -130,6 +140,7 @@ const error = ref('')
 const tried = ref(false)
 const confirmRevoke = ref(false)
 const plan = ref('')
+const planLocked = ref(false)
 const groups = ref<AdminGroup[]>([])
 const tiersFailed = ref(false)
 let seq = 0
@@ -219,9 +230,10 @@ function reasonText(code: string): string {
   return marketReasonText(code, t, te)
 }
 
-/** Whether the owner or the listing (version, status, plan, created/removed) changed since the form was loaded. */
+/** Whether the owner or the listing (version, status, plan, lock, created/removed) changed since the form was loaded. */
 function changedSince(loaded: AdminMarketListingView | null, latest: AdminMarketListingView): boolean {
   if ((loaded?.owner_user_id ?? null) !== (latest.owner_user_id ?? null)) return true
+  if (Boolean(loaded?.plan_locked) !== Boolean(latest.plan_locked)) return true
   const a = loaded?.listing ?? null
   const b = latest.listing
   if (!a || !b) return a !== b
@@ -231,6 +243,7 @@ function changedSince(loaded: AdminMarketListingView | null, latest: AdminMarket
 function applyView(v: AdminMarketListingView): void {
   view.value = v
   plan.value = v.listing?.plan ?? ''
+  planLocked.value = v.plan_locked === true
 }
 
 async function loadTiers(): Promise<void> {
@@ -291,7 +304,11 @@ async function save(): Promise<void> {
       error.value = t('market.account.staleReload')
       return
     }
-    const v = await adminAPI.market.putListing(a.id, { plan: plan.value })
+    const payload =
+      planLocked.value !== Boolean(view.value.plan_locked)
+        ? { plan: plan.value, plan_locked: planLocked.value }
+        : { plan: plan.value }
+    const v = await adminAPI.market.putListing(a.id, payload)
     if (!stillOn(a.id, mine)) return
     applyView(v)
     appStore.showSuccess(t('market.account.saved'))

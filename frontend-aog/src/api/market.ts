@@ -46,6 +46,11 @@ export interface MarketTierOption {
 /** shared ⇔ status "listed". */
 export type MarketMode = 'self_use' | 'shared'
 
+export interface OwnerPlanKindOption {
+  kind: string
+  market_plan: string
+}
+
 export interface OwnerMarketView {
   account_id: number
   market_enabled: boolean
@@ -86,6 +91,16 @@ export interface OwnerMarketView {
    */
   ask_rank?: number | null
   ask_rank_total?: number | null
+  /** Administrator locked the account's plan against owner self-service changes. */
+  plan_locked?: boolean
+  /** Anti-arbitrage cooldown (hours) between owner self-service plan changes. */
+  plan_change_cooldown_hours?: number
+  /** RFC3339 (database time): plan may not be changed by the owner before this; null = allowed now. */
+  next_plan_change_at?: string | null
+  /** True when the owner may change the plan now (self-use, unlocked, outside cooldown). */
+  can_change_plan?: boolean
+  /** Selectable plan kinds for this account's platform that currently have active compatible tiers. */
+  available_plan_kinds?: OwnerPlanKindOption[]
 }
 
 /**
@@ -175,8 +190,17 @@ function rankPair(v: OwnerMarketView): { ask_rank: number | null; ask_rank_total
   return whole(r) && whole(n) && r <= n ? { ask_rank: r, ask_rank_total: n } : { ask_rank: null, ask_rank_total: null }
 }
 
+function normalisePlanKindOptions(raw: unknown): OwnerPlanKindOption[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (x): x is OwnerPlanKindOption =>
+      !!x && typeof x === 'object' && typeof (x as OwnerPlanKindOption).kind === 'string' && !!(x as OwnerPlanKindOption).kind && typeof (x as OwnerPlanKindOption).market_plan === 'string' && !!(x as OwnerPlanKindOption).market_plan
+  )
+}
+
 function normaliseView(v: OwnerMarketView): OwnerMarketView {
   const hours = v.cooldown_hours
+  const planHours = v.plan_change_cooldown_hours
   return {
     ...v,
     selected_group_id: v.selected_group_id ?? null,
@@ -193,6 +217,11 @@ function normaliseView(v: OwnerMarketView): OwnerMarketView {
     next_ask_change_at: v.next_ask_change_at ?? null,
     free_pricing_enabled: v.free_pricing_enabled === true,
     owner_share_rate: typeof v.owner_share_rate === 'string' && /^\d+(\.\d+)?$/.test(v.owner_share_rate.trim()) ? v.owner_share_rate.trim() : null,
+    plan_locked: v.plan_locked === true,
+    plan_change_cooldown_hours: typeof planHours === 'number' && Number.isFinite(planHours) && planHours > 0 ? planHours : 0,
+    next_plan_change_at: typeof v.next_plan_change_at === 'string' && v.next_plan_change_at ? v.next_plan_change_at : null,
+    can_change_plan: v.can_change_plan === true,
+    available_plan_kinds: normalisePlanKindOptions(v.available_plan_kinds),
     ...rankPair(v)
   }
 }
@@ -219,6 +248,10 @@ export const marketApi = {
   },
   async setListing(accountId: number, body: OwnerMarketUpdate): Promise<OwnerMarketView> {
     const { data } = await api.put<OwnerMarketView>(accountPath(accountId), body)
+    return normaliseView(data)
+  },
+  async changePlan(accountId: number, planKind: string): Promise<OwnerMarketView> {
+    const { data } = await api.put<OwnerMarketView>(`${accountPath(accountId)}/plan`, { plan_kind: planKind })
     return normaliseView(data)
   },
   async earnings(): Promise<OwnerEarnings> {

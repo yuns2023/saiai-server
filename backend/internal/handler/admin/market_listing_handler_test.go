@@ -125,7 +125,7 @@ func TestAdminMarketListingHandlerJSON(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/accounts/11/market-listing", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	viewKeys := []string{"account_id", "allowed_tiers", "ineligible_reason", "listing", "market_enabled", "owner_user_id"}
+	viewKeys := []string{"account_id", "allowed_tiers", "ineligible_reason", "listing", "market_enabled", "owner_user_id", "plan_locked"}
 	require.Equal(t, viewKeys, marketJSONKeys(t, marketData(t, w)))
 	require.Contains(t, w.Body.String(), `"listing":null`)
 
@@ -136,8 +136,17 @@ func TestAdminMarketListingHandlerJSON(t *testing.T) {
 		bytes.NewBufferString(`{"plan":"max","allowed_group_ids":[9],"reserved_concurrency":2,"cap_5h_pct":50}`)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, "max", repo.cfg.Plan)
+	require.Nil(t, repo.cfg.PlanLocked)
 	data := marketData(t, w)
 	require.Equal(t, viewKeys, marketJSONKeys(t, data))
+
+	// Explicit plan_locked=true passes through cleanly.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/admin/accounts/11/market-listing",
+		bytes.NewBufferString(`{"plan":"max","plan_locked":true}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NotNil(t, repo.cfg.PlanLocked)
+	require.True(t, *repo.cfg.PlanLocked)
 	var view struct {
 		Listing      json.RawMessage   `json:"listing"`
 		AllowedTiers []json.RawMessage `json:"allowed_tiers"`

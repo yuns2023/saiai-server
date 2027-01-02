@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -307,12 +308,46 @@ func (r *marketListingRepository) ListPlanTierOptions(ctx context.Context, plan,
 	return out, rows.Err()
 }
 
+// ListActiveMarketPlans returns distinct market_plan slugs that have at least
+// one live, active market tier on platform (restricted to ask tiers when
+// askOnly is true).
+func (r *marketListingRepository) ListActiveMarketPlans(ctx context.Context, platform string, askOnly bool) ([]string, error) {
+	query := `SELECT DISTINCT market_plan FROM groups
+		WHERE deleted_at IS NULL AND market_tier AND status = 'active'
+		  AND platform = $1 AND market_plan IS NOT NULL AND market_plan <> ''`
+	if askOnly {
+		query += ` AND market_pricing = 'ask'`
+	}
+	query += ` ORDER BY market_plan`
+	rows, err := r.db.QueryContext(ctx, query, platform)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var plan string
+		if err := rows.Scan(&plan); err != nil {
+			return nil, err
+		}
+		out = append(out, plan)
+	}
+	return out, rows.Err()
+}
+
 // NextOwnerSwitchAt reads the last effective owner switch (owner_list /
 // owner_unlist / owner_switch; never pause, withdrawal, admin or system
 // events) and returns its time + cooldown when that is still in the future
 // of the database clock.
 func (r *marketListingRepository) NextOwnerSwitchAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error) {
 	next, _, err := marketOwnerSwitchCooldownTx(ctx, r.db, accountID, cooldownHours)
+	return next, err
+}
+
+// NextOwnerPlanChangeAt reads the latest owner_plan_change event and returns
+// its time + cooldown when still in the future of the database clock.
+func (r *marketListingRepository) NextOwnerPlanChangeAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error) {
+	next, _, err := marketOwnerPlanChangeCooldownTx(ctx, r.db, accountID, cooldownHours)
 	return next, err
 }
 
@@ -426,6 +461,34 @@ func marketOwnerSwitchCooldownTx(ctx context.Context, q sqlQueryer, accountID in
 		return nil, now, err
 	}
 	// Equal to the boundary = allowed.
+	if !next.Valid || !now.Before(next.Time) {
+		return nil, now, nil
+	}
+	v := next.Time
+	return &v, now, nil
+}
+
+// marketOwnerPlanChangeCooldownTx returns (next plan-change time, database now)
+// when the owner plan-change cooldown still runs, else (nil, now).
+func marketOwnerPlanChangeCooldownTx(ctx context.Context, q sqlQueryer, accountID int64, cooldownHours int) (*time.Time, time.Time, error) {
+	var (
+		next sql.NullTime
+		now  time.Time
+	)
+	if cooldownHours <= 0 {
+		err := scanSingleRow(ctx, q, "SELECT clock_timestamp()", nil, &now)
+		return nil, now, err
+	}
+	err := scanSingleRow(ctx, q, `
+		SELECT (SELECT e.created_at + make_interval(hours => $2)
+		        FROM account_market_listing_events e
+		        WHERE e.account_id = $1 AND e.action = $3
+		        ORDER BY e.created_at DESC, e.id DESC LIMIT 1),
+		       clock_timestamp()`,
+		[]any{accountID, cooldownHours, service.MarketListingActionOwnerPlanChange}, &next, &now)
+	if err != nil {
+		return nil, now, err
+	}
 	if !next.Valid || !now.Before(next.Time) {
 		return nil, now, nil
 	}
@@ -904,6 +967,7 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 		return nil, err
 	}
 
+	lockChanged := p.PlanLocked != nil && *p.PlanLocked != account.IsMarketPlanLocked()
 	var removed []int64
 	if current == nil {
 		if err := insertMarketListingRowTx(ctx, tx, p.AccountID, owner, p.Plan); err != nil {
@@ -949,7 +1013,7 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 			selected = nil
 		}
 		unchanged := status == current.Status && current.OwnerUserID == owner &&
-			current.Plan != nil && *current.Plan == p.Plan && equalOptionalInt64(selected, current.SelectedGroupID)
+			current.Plan != nil && *current.Plan == p.Plan && equalOptionalInt64(selected, current.SelectedGroupID) && !lockChanged
 		if unchanged {
 			if err := tx.Commit(); err != nil {
 				return nil, err
@@ -974,6 +1038,27 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 			return nil, err
 		}
 	}
+	if lockChanged {
+		if *p.PlanLocked {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE accounts
+				   SET extra = jsonb_set(COALESCE(extra, '{}'::jsonb), $2::text[], 'true'::jsonb, true),
+				       updated_at = NOW()
+				 WHERE id = $1`,
+				p.AccountID, pq.Array([]string{service.MarketPlanLockedExtraKey})); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE accounts
+				   SET extra = COALESCE(extra, '{}'::jsonb) - $2,
+				       updated_at = NOW()
+				 WHERE id = $1`,
+				p.AccountID, service.MarketPlanLockedExtraKey); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := insertMarketListingEventTx(ctx, tx, p.AccountID, service.MarketListingActionAdminConfigure, service.MarketListingActorAdmin, p.AdminUserID); err != nil {
 		return nil, err
 	}
@@ -988,6 +1073,147 @@ func (r *marketListingRepository) AdminConfigure(ctx context.Context, p service.
 		return nil, err
 	}
 	r.accounts.syncSchedulerAccountSnapshot(ctx, p.AccountID)
+	return out, nil
+}
+
+// OwnerChangePlan updates an unlisted account's declared plan kind and derived
+// market plan in one transaction under the account row lock.
+func (r *marketListingRepository) OwnerChangePlan(ctx context.Context, p service.MarketOwnerPlanChangeParams) (*service.MarketListing, error) {
+	if p.OwnerUserID <= 0 || p.AccountID <= 0 {
+		return nil, service.ErrHostedOwnedAccountNotFound
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	account, err := lockMarketAccountTx(ctx, tx, p.AccountID)
+	if err != nil {
+		if errors.Is(err, service.ErrAccountNotFound) {
+			return nil, service.ErrHostedOwnedAccountNotFound
+		}
+		return nil, err
+	}
+	if account.OwnerUserID == nil || *account.OwnerUserID != p.OwnerUserID {
+		return nil, service.ErrHostedOwnedAccountNotFound
+	}
+	if !service.IsGroupPlatformUserVisible(account.Platform) {
+		return nil, service.ErrGroupPlatformNotUserVisible
+	}
+	enabled, err := marketSettingTrueTx(ctx, tx, service.SettingKeyMarketEnabled, true)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, service.ErrMarketDisabled
+	}
+	if !service.SupportsHostedPlanKindPlatform(account.Platform) ||
+		!service.ValidHostedPlanKindForPlatform(account.Platform, p.PlanKind) {
+		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	if reason := service.MarketAccountIneligibleReason(account); reason != "" {
+		return nil, service.NewMarketAccountNotEligibleError(reason)
+	}
+	if account.OwnerWithdrawRequestedAt != nil {
+		return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonWithdrawRequested)
+	}
+	if account.IsMarketPlanLocked() {
+		return nil, service.ErrMarketPlanLocked
+	}
+	marketPlan := service.MarketPlanForKind(p.PlanKind)
+	if !service.ValidMarketPlan(marketPlan) {
+		return nil, service.ErrSelfOnboardInvalidInput
+	}
+	// Group locks before listing row lock (matches AdminConfigure / marketRemoveGroupTx).
+	tiers, err := lockMarketPlanTiersTx(ctx, tx, marketPlan, account.Platform, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(tiers) == 0 {
+		return nil, service.ErrMarketPlanUnknown
+	}
+	if account.IsMarketPlatformRelay() {
+		askTier := false
+		for _, id := range tiers {
+			if askTier, err = marketGroupIsAskTx(ctx, tx, id); err != nil {
+				return nil, err
+			}
+			if askTier {
+				break
+			}
+		}
+		if !askTier {
+			return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonRelayAskOnly)
+		}
+	}
+	current, err := queryMarketListing(ctx, tx,
+		"SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1 FOR UPDATE", p.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, service.ErrMarketListingNotFound
+	}
+	if current.Status == service.MarketListingStatusRevoked {
+		return nil, service.ErrMarketListingRevoked
+	}
+	if current.Status != service.MarketListingStatusUnlisted {
+		return nil, service.ErrMarketPlanChangeRequiresUnlisted
+	}
+
+	var currentKind sql.NullString
+	if err := scanSingleRow(ctx, tx,
+		"SELECT COALESCE(hosted_plan_kind, claude_plan_kind) FROM accounts WHERE id = $1",
+		[]any{p.AccountID}, &currentKind); err != nil {
+		return nil, err
+	}
+	if current.Plan != nil && *current.Plan == marketPlan && currentKind.Valid && currentKind.String == p.PlanKind {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return current, nil
+	}
+
+	nextAt, now, err := marketOwnerPlanChangeCooldownTx(ctx, tx, p.AccountID, p.CooldownHours)
+	if err != nil {
+		return nil, err
+	}
+	if nextAt != nil {
+		wait := int64(math.Ceil(nextAt.Sub(now).Seconds()))
+		return nil, service.NewMarketPlanChangeCooldownError(*nextAt, wait)
+	}
+
+	if account.Platform == service.PlatformAnthropic {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE accounts SET claude_plan_kind = $2, hosted_plan_kind = $2, updated_at = NOW() WHERE id = $1",
+			p.AccountID, p.PlanKind); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE accounts SET hosted_plan_kind = $2, updated_at = NOW() WHERE id = $1",
+			p.AccountID, p.PlanKind); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE account_market_listings
+		   SET plan = $2, version = version + 1, updated_at = NOW()
+		 WHERE account_id = $1`,
+		p.AccountID, marketPlan); err != nil {
+		return nil, err
+	}
+	if err := insertMarketListingEventTx(ctx, tx, p.AccountID, service.MarketListingActionOwnerPlanChange, service.MarketListingActorOwner, p.OwnerUserID); err != nil {
+		return nil, err
+	}
+	out, err := queryMarketListing(ctx, tx, "SELECT "+marketListingColumns+" FROM account_market_listings WHERE account_id = $1", p.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

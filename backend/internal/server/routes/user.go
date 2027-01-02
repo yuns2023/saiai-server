@@ -71,6 +71,7 @@ func RegisterUserRoutes(
 			// 共享市场：号主在允许档位内上架/下架（P3a，开关 market_enabled）
 			hosted.GET("/owned-accounts/:id/market", h.MarketListing.Get)
 			hosted.PUT("/owned-accounts/:id/market", h.MarketListing.Put)
+			hosted.PUT("/owned-accounts/:id/market/plan", h.MarketListing.PutPlan)
 			// 共享市场收益：本人账本、冻结/可用、转入余额（P3a）
 			hosted.GET("/earnings", h.MarketEarnings.Summary)
 			hosted.GET("/earnings/entries", h.MarketEarnings.Entries)

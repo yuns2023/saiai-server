@@ -20,10 +20,12 @@ func NewMarketListingHandler(s *service.MarketListingService) *MarketListingHand
 	return &MarketListingHandler{service: s}
 }
 
-// marketListingRequest: plan is required. The legacy fields
-// allowed_group_ids and reserved_* are not read (ignored if sent).
+// marketListingRequest: plan is required; plan_locked is optional (absent =
+// keep existing lock state). Legacy fields allowed_group_ids and reserved_*
+// are ignored if sent.
 type marketListingRequest struct {
-	Plan *string `json:"plan"`
+	Plan       *string `json:"plan"`
+	PlanLocked *bool   `json:"plan_locked"`
 }
 
 func marketListingAccountID(c *gin.Context) (int64, bool) {
@@ -67,7 +69,7 @@ func (h *MarketListingHandler) Put(c *gin.Context) {
 		response.BadRequest(c, "plan is required")
 		return
 	}
-	view, err := h.service.AdminConfigure(c.Request.Context(), marketListingAdminID(c), accountID, *req.Plan)
+	view, err := h.service.AdminConfigureWithLock(c.Request.Context(), marketListingAdminID(c), accountID, *req.Plan, req.PlanLocked)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
