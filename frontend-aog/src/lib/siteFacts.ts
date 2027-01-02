@@ -19,10 +19,11 @@ export const OWNER_SHARE_PERCENT = 100 - PLATFORM_CUT_PERCENT
 export const EARNING_FREEZE_DAYS = 7
 
 /**
- * Owner ask range on the buyer tiers (Pro/Standard, Max/Premium, Ultra), as a
- * percentage of the official list price. Mirrors the groups' market_ask_min /
- * market_ask_max (0.03 / 0.30 on ccyou since 2026-11-29). Not in the public
- * settings; the logged-in key form reads the live range from the group.
+ * Owner ask range on the multi-platform sharing market buyer tiers (across
+ * Claude, Codex, and other enabled sharing-market tiers), as a percentage of
+ * the official list price. Mirrors the groups' market_ask_min / market_ask_max
+ * (0.03 / 0.30 on ccyou since 2026-11-29). Not in the public settings; the
+ * logged-in key form reads the live range from each group.
  */
 export const ASK_MIN_PERCENT = 3
 export const ASK_MAX_PERCENT = 30
@@ -31,13 +32,13 @@ export const ASK_MAX_PERCENT = 30
 export const PRICE_EXAMPLE_LIST_USD = 100
 
 /**
- * Model multiplier for Fable models (groups' model_rate_multipliers
- * {"claude-fable-*": 2.5}; on all three buyer tiers, Pro/Standard, Max/Premium
- * and Ultra, checked in the production database 2026-12-08). No public endpoint
- * the signed-out landing page reads carries per-plan multipliers, so this is
- * the single source there, and the landing text names no plan: a plan list
- * typed into the copy would drift from the groups. The logged-in pages show
- * the live value from each group.
+ * Model multiplier for Claude Fable models (groups' model_rate_multipliers
+ * {"claude-fable-*": 2.5} across the Claude sharing market buyer tiers,
+ * checked in the production database 2026-12-08). No public endpoint the
+ * signed-out landing page reads carries per-plan multipliers, so this is the
+ * single source there, and the landing text names no plan: a plan list typed
+ * into the copy would drift from the groups. Logged-in pages show the live
+ * per-group multipliers across all platforms.
  */
 export const FABLE_RATE_MULTIPLIER = 2.5
 

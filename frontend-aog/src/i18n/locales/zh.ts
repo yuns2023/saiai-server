@@ -261,7 +261,6 @@ export default {
     recent: '最近请求',
     allUsage: '全部用量',
     noCharges: '还没有请求记录。',
-    noCallsYet: '还没有请求记录。',
     noCallsGo: '去接入',
     hostedPast: '仅有历史记录',
     hostedGo: '查看额度与用量',

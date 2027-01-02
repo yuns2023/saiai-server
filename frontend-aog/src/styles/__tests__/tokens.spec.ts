@@ -65,6 +65,15 @@ describe('colour tokens', () => {
     expect(ratio(dark.paper, dark.seal)).toBeGreaterThanOrEqual(4.5)
   })
 
+  it('select.field chevron stroke clears 3:1 non-text contrast on --paper in both themes', () => {
+    const lightChevron = css.match(/(?:^|\n)\s*select\.field \{[^}]*stroke='%23([0-9a-f]{6})'/i)
+    const darkChevron = css.match(/\.dark select\.field \{[^}]*stroke='%23([0-9a-f]{6})'/i)
+    expect(lightChevron, 'select.field stroke hex').not.toBeNull()
+    expect(darkChevron, '.dark select.field stroke hex').not.toBeNull()
+    expect(ratio(`#${lightChevron![1].toLowerCase()}`, light.paper)).toBeGreaterThanOrEqual(3)
+    expect(ratio(`#${darkChevron![1].toLowerCase()}`, dark.paper)).toBeGreaterThanOrEqual(3)
+  })
+
   it('native controls follow the app theme in CSS: light on :root, dark under .dark', () => {
     expect(css).toMatch(/:root \{[^}]*color-scheme: light;/)
     expect(css).toMatch(/\.dark \{[^}]*color-scheme: dark;/)

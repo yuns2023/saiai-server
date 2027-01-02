@@ -9,10 +9,11 @@ colors:
   seal-wash: "#fbeceb"
   ledger-ink: "#14203a"
   ink-secondary: "#47536e"
-  ink-tertiary: "#66708a"
+  ink-tertiary: "#5a647e"
   paper: "#ffffff"
   shell-rail: "#f1f3f7"
   hairline: "#d9dee7"
+  field-line: "#7d8598"
   hairline-soft: "#eceff4"
   settled-green: "#1d7347"
   pending-amber: "#8a5a00"
@@ -102,7 +103,7 @@ The same receipt is printed at night for dark mode: ink-navy ground, paper-white
 - Receipt header + double rule at the top of every money page.
 - Statement tables with right-aligned tabular amounts; a line unfolds into its own itemised receipt.
 - Rules, not containers: 1px hairlines and one 3px double rule; no shadows on content.
-- One action colour (receipt blue); seal red only for the credited seal, errors and destructive actions.
+- One action color (receipt blue); seal red only for the credited seal, errors, destructive actions, and the unread-count badge.
 
 ## Colors
 
@@ -118,11 +119,12 @@ Restrained: cool neutrals tinted toward the ink, one blue that does the work, on
 - **Ledger Ink**: all primary text and the strong rules (table header underline, double rule).
 - **Ink Secondary / Ink Tertiary**: supporting text and labels. Tertiary still clears 4.5:1 on paper.
 - **Paper**: content ground. **Shell Rail**: the navigation rail and code blocks, one step cooler than paper.
-- **Hairline / Hairline Soft**: row separators and field borders; soft for rows inside a table.
+- **Hairline / Hairline Soft**: row separators and dividers; soft for rows inside a table.
+- **Field Line** (`#7d8598` light / `#66738f` dark): 3:1 boundaries for form fields and outlined (`btn-line`) buttons, so interactive borders stay distinct while Hairline (`#d9dee7` / `#26324a`) stays a quiet rule.
 - **Settled Green / Pending Amber**: status tags only (active, completed / pending, cap reached), always on their own washes.
 
 ### Named Rules
-**The Earned Red Rule.** Seal red appears only where something was credited, failed, or is about to be destroyed. If a red element survives a screen with no money event and no error, remove it.
+**The Earned Red Rule.** Seal red appears only for the credited seal, errors, destructive actions, and — as an explicit exception — the sidebar unread-count badge. If any other red element survives a screen with no money event and no error, remove it.
 
 **The One Voice Rule.** Receipt blue is the only interactive colour. Status colours never become buttons.
 
@@ -154,7 +156,7 @@ Pages read top-down like a statement: title and actions, receipt header closed b
 
 ## Elevation & Depth
 
-Flat. Content never floats; separation is done with rules and the shell tint. Two exceptions carry a soft offset shadow: toasts, and the illustrative receipt on the landing page (a single lifted sheet). Modal dialogs sit on a 45% ink scrim.
+Flat. Content never floats; separation is done with rules and the shell tint. One exception carries a soft offset shadow: toasts. Modal dialogs sit on a 45% ink scrim.
 
 ### Named Rules
 **The Paper Stays Flat Rule.** If content needs separating, add a rule or space, not a shadow or a card.
@@ -168,12 +170,12 @@ Small, quiet corners: 4px on controls and fields, 3px on tags, 6px on dialogs. T
 ### Buttons
 - **Shape:** gently squared (4px), 2.25rem tall; 1.875rem in tables.
 - **Primary:** receipt blue on paper-white text; hover deepens to receipt blue deep.
-- **Line:** paper ground, hairline border that darkens to tertiary ink on hover.
+- **Line:** paper ground, field-line border that darkens to tertiary ink on hover.
 - **Quiet:** text-only receipt blue, wash background on hover; used for row actions.
 - **Danger:** seal-red outline and text, seal wash on hover; destructive actions always confirm in a dialog.
 
 ### Inputs / Fields
-- **Style:** paper ground, hairline border, 4px corners, 2.5rem tall.
+- **Style:** paper ground, field-line border, 4px corners, 2.5rem tall.
 - **Focus:** border and a 1px ring in receipt blue.
 - **Error / Disabled:** seal-red border with an inline message below / shell-tinted ground with tertiary text.
 
@@ -199,6 +201,6 @@ A 96px double-ring circle in seal red with "已入账" and the date, rotated −
 
 ### Don't:
 - **Don't** wrap sections or metrics in cards, tiles or shadows.
-- **Don't** use seal red for anything that isn't a credit, an error, or a destructive action.
+- **Don't** use seal red for anything other than the credited seal, errors, destructive actions, or the unread-count badge.
 - **Don't** put an eyebrow or kicker above headings.
 - **Don't** invent figures on public pages; illustrative receipts carry an "example, not real prices" label.

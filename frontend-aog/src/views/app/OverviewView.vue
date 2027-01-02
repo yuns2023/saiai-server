@@ -323,7 +323,7 @@ watch(() => app.dataVersion.keys, load)
             {{ t('connect.zeroBalance', { balance: money(user?.balance) }) }} <RouterLink to="/billing">{{ t('connect.zeroBalanceGo') }}</RouterLink>
           </p>
           <p v-else-if="!loading && !recent.length && keyCount !== null && keyCount > 0" class="border-b border-rule-soft py-8 text-sm text-ink-2" data-testid="overview-no-calls">
-            {{ t('overview.noCallsYet') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
+            {{ t('overview.noCharges') }} <RouterLink to="/keys">{{ t('overview.noCallsGo') }}</RouterLink>
           </p>
           <p v-else-if="!loading && !recent.length" class="border-b border-rule-soft py-8 text-sm text-ink-2">{{ t('overview.noCharges') }}</p>
           <ChargeTable v-else :rows="recent" :loading="loading" />

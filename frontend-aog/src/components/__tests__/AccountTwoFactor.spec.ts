@@ -81,7 +81,7 @@ describe('AccountTwoFactor', () => {
     await button(w, 'Send code').trigger('click')
     await flushPromises()
     expect(api.sendCode).toHaveBeenCalledTimes(1)
-    expect(w.text()).toMatch(/Resend in \d+s/)
+    expect(w.text()).toMatch(/Resend in \d+ s/)
 
     await w.get('input[autocomplete=one-time-code]').setValue(' 123456 ')
     await w.get('form').trigger('submit')
