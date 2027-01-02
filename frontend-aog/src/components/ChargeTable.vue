@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { intlLocale } from '@/i18n'
 import { compact, cost, count, dateTime, rate, shortTime, unitPrice } from '@/lib/format'
 import type { UsageLog } from '@/types'
+import CopyButton from './CopyButton.vue'
 import Icon from './Icon.vue'
 
 withDefaults(defineProps<{ rows: UsageLog[]; loading?: boolean; showKey?: boolean }>(), { showKey: true })
@@ -116,7 +117,7 @@ const totalTokens = (r: UsageLog) => r.input_tokens + r.output_tokens + r.cache_
             <td class="text-right">
               <button
                 type="button"
-                class="text-ink-3 hover:text-ink"
+                class="touch-target -my-1.5 inline-flex h-8 w-8 items-center justify-center rounded text-ink-3 hover:bg-rule-soft hover:text-ink"
                 :aria-expanded="open === row.id"
                 :aria-label="t('charge.details')"
                 @click.stop="toggle(row.id)"
@@ -164,9 +165,12 @@ const totalTokens = (r: UsageLog) => r.input_tokens + r.output_tokens + r.cache_
                     <dt class="text-ink-2">{{ t('charge.metered') }}</dt>
                     <dd class="num">{{ cost(row.metered_cost) }}</dd>
                   </div>
-                  <div class="flex justify-between gap-4 pt-2 text-xs text-ink-3">
+                  <div class="flex items-center justify-between gap-4 pt-2 text-xs text-ink-3">
                     <dt>{{ t('charge.requestId') }}</dt>
-                    <dd class="max-w-[14rem] truncate font-mono" :title="row.request_id">{{ row.request_id }}</dd>
+                    <dd class="flex min-w-0 items-center gap-1.5">
+                      <span class="max-w-[12rem] truncate font-mono" :title="row.request_id">{{ row.request_id }}</span>
+                      <CopyButton v-if="row.request_id" :value="row.request_id" small data-testid="charge-copy-request-id" />
+                    </dd>
                   </div>
                   <div class="flex justify-between gap-4 text-xs text-ink-3">
                     <dt>{{ t('charge.duration') }}</dt>

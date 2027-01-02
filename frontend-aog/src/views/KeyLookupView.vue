@@ -6,9 +6,8 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import PrefsMenu from '@/components/PrefsMenu.vue'
+import PublicLayout from '@/components/PublicLayout.vue'
 import Icon from '@/components/Icon.vue'
-import { useAppStore } from '@/stores/app'
 import { intlLocale } from '@/i18n'
 import { compact, cost, count, dateOnly, daysAgo, money, shortTime, ymd } from '@/lib/format'
 import { feeRate } from '@/lib/hosted'
@@ -54,7 +53,6 @@ interface LookupResult {
 }
 
 const { t } = useI18n()
-const app = useAppStore()
 const key = ref('')
 const show = ref(false)
 const range = ref<'today' | '7d' | '30d'>('7d')
@@ -68,8 +66,20 @@ const resale = ref<ResaleUsageResponse | null>(null)
 /** The range the shown result was fetched for (not the current selector). */
 const resultRange = ref<'today' | '7d' | '30d'>('7d')
 let lookupSeq = 0
-// Editing the key or the range invalidates what is on screen.
-watch([key, range], () => {
+// Editing the key invalidates what is on screen.
+watch(key, () => {
+  lookupSeq++
+  result.value = null
+  resale.value = null
+  error.value = ''
+  busy.value = false
+})
+// Changing the range re-queries automatically when a result is already shown (or a query is in flight).
+watch(range, () => {
+  if ((result.value || resale.value || busy.value) && key.value.trim()) {
+    void lookup(true)
+    return
+  }
   lookupSeq++
   result.value = null
   resale.value = null
@@ -210,9 +220,9 @@ class LookupFailed extends Error {
   }
 }
 
-async function lookup(): Promise<void> {
+async function lookup(force = false): Promise<void> {
   const k = key.value.trim()
-  if (!k || busy.value) return
+  if (!k || (busy.value && !force)) return
   busy.value = true
   error.value = ''
   const seq = ++lookupSeq
@@ -262,16 +272,12 @@ async function lookup(): Promise<void> {
 </script>
 
 <template>
-  <div class="min-h-dvh bg-paper">
-    <header class="flex h-14 items-center justify-between px-5 sm:px-10">
-      <RouterLink to="/" class="text-md font-semibold tracking-tight text-ink no-underline">{{ app.siteName }}</RouterLink>
-      <PrefsMenu compact />
-    </header>
-    <main class="mx-auto max-w-3xl px-5 pb-16 pt-10 sm:px-10">
+  <PublicLayout>
+    <main class="mx-auto w-full max-w-3xl flex-1 px-5 pb-16 pt-10 sm:px-10">
       <h1 class="rule-double pb-3 text-xl font-semibold tracking-tight">{{ t('lookup.title') }}</h1>
-      <p class="mt-3 text-sm text-ink-2" data-testid="lookup-lead">{{ resale ? t('lookup.resale.lead') : t('lookup.lead') }}</p>
+      <p v-if="!resale" class="mt-3 text-sm text-ink-2" data-testid="lookup-lead">{{ t('lookup.lead') }}</p>
 
-      <form class="mt-6 flex flex-wrap items-end gap-3" novalidate @submit.prevent="lookup">
+      <form class="mt-6 flex flex-wrap items-end gap-3" novalidate @submit.prevent="lookup()">
         <label class="block min-w-[16rem] flex-1">
           <span class="label">API Key</span>
           <span class="relative mt-1 block">
@@ -315,7 +321,7 @@ async function lookup(): Promise<void> {
           </div>
           <div>
             <dt class="label">{{ t('lookup.rangeSpend') }}</dt>
-            <dd class="num mt-0.5 text-md">{{ money(rangeTotals?.actual_cost ?? rangeTotals?.cost, 4) }}</dd>
+            <dd class="num mt-0.5 text-md" data-testid="lookup-range-spend">{{ cost(rangeTotals?.actual_cost ?? rangeTotals?.cost) }}</dd>
           </div>
           <div>
             <dt class="label">{{ t('lookup.rangeRequests') }}</dt>
@@ -443,5 +449,5 @@ async function lookup(): Promise<void> {
         </div>
       </section>
     </main>
-  </div>
+  </PublicLayout>
 </template>

@@ -47,7 +47,7 @@ describe('InvitesView weekly cap', () => {
 
   it('shows what is left in the rolling 7 days', async () => {
     const w = await mountView({ max_per_week: 5, created_this_week: 2 })
-    expect(w.find('[data-testid=invite-week-left]').text()).toBe('本周还可生成 3 个（滚动 7 天，上限 5）')
+    expect(w.find('[data-testid=invite-week-left]').text()).toBe('近 7 天剩余 3 / 5')
   })
 
   it('an answer without created_this_week shows "—", never the full cap', async () => {
@@ -87,7 +87,21 @@ describe('InvitesView weekly cap', () => {
     expect(w.find('[data-testid=invite-week-left]').text()).toContain('—')
     answer({ ...base, max_per_week: 5, created_this_week: 3 })
     await flushPromises()
-    expect(w.find('[data-testid=invite-week-left]').text()).toContain('2 个')
+    expect(w.find('[data-testid=invite-week-left]').text()).toBe('近 7 天剩余 2 / 5')
+  })
+
+  it('keeps the existing list visible when a refresh fails', async () => {
+    const w = await mountView({
+      codes: [{ code: 'INV-KEEP', status: 'unused', created_at: '2026-12-01T00:00:00Z' }],
+      pagination: { total: 1, page: 1, page_size: 20, pages: 1 }
+    })
+    expect(w.text()).toContain('INV-KEEP')
+    api.overview.mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    api.create.mockRejectedValueOnce({ status: 0, code: 'NETWORK' })
+    await w.findAll('button').find((b) => b.text().includes('生成邀请码'))!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role=alert]').exists()).toBe(true)
+    expect(w.text()).toContain('INV-KEEP')
   })
 
   it('explains a reached weekly cap', async () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, onMounted, ref, useId, watch } from 'vue'
 
 /**
  * A modal confirmation (native <dialog>), named by its title (aria-labelledby) and described by its body
@@ -30,13 +30,20 @@ const describedBy = computed(() => (props.body ? bodyId : undefined))
 /** What had focus when the dialog opened: focus goes back there when it closes (also where the browser does not). */
 let opener: HTMLElement | null = null
 
+function openModal(): void {
+  if (dialog.value?.open) return
+  opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+  dialog.value?.showModal()
+}
+
+onMounted(() => {
+  if (props.open) openModal()
+})
+
 watch(
   () => props.open,
   (open) => {
-    if (open && !dialog.value?.open) {
-      opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
-      dialog.value?.showModal()
-    }
+    if (open) openModal()
     if (!open && dialog.value?.open) {
       dialog.value.close()
       const back = opener

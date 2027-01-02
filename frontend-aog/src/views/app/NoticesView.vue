@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { intlLocale } from '@/i18n'
@@ -10,6 +10,8 @@ import { useNoticesStore } from '@/stores/notices'
 const { t } = useI18n()
 const route = useRoute()
 const notices = useNoticesStore()
+
+const newInSession = ref<Set<number>>(new Set())
 
 let gone = false
 onUnmounted(() => {
@@ -26,6 +28,9 @@ async function open(): Promise<void> {
   if (gone) return
   const anchor = /^#n\d+$/.test(route.hash) ? route.hash.slice(1) : ''
   if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' })
+  // Remember which notices arrived unread in this visit before marking them read so the user can spot them.
+  const unreadIds = notices.unread.map((n) => n.id)
+  if (unreadIds.length) newInSession.value = new Set([...newInSession.value, ...unreadIds])
   // Opening the page counts as reading what is on it.
   for (const n of notices.unread) notices.markRead(n.id)
 }
@@ -46,7 +51,10 @@ onMounted(open)
       <ol v-else-if="notices.items.length" class="mt-5 border-t border-rule-strong">
         <li v-for="n in notices.items" :id="`n${n.id}`" :key="n.id" class="scroll-mt-6 border-b border-rule py-5">
           <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <h2 class="text-md font-semibold">{{ n.title }}</h2>
+            <div class="flex min-w-0 items-center gap-2">
+              <h2 class="text-md font-semibold">{{ n.title }}</h2>
+              <span v-if="newInSession.has(n.id)" class="tag shrink-0 bg-blue-wash text-blue" data-testid="notice-new">{{ t('notices.new') }}</span>
+            </div>
             <time class="num text-xs text-ink-3" :datetime="n.starts_at || n.created_at">{{ dateTime(n.starts_at || n.created_at, intlLocale()) }}</time>
           </div>
           <!-- eslint-disable-next-line vue/no-v-html -- sanitized with DOMPurify -->

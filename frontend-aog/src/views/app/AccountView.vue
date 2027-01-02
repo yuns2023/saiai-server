@@ -60,17 +60,24 @@ async function saveName(): Promise<void> {
 const oldPw = ref('')
 const newPw = ref('')
 const confirmPw = ref('')
+const newPwTouched = ref(false)
 const savingPw = ref(false)
 const pwError = ref('')
+watch([oldPw, newPw, confirmPw], () => {
+  pwError.value = ''
+})
+const newPwInvalid = computed(() => newPwTouched.value && newPw.value.length > 0 && newPw.value.length < 6)
 const pwValid = computed(() => oldPw.value && newPw.value.length >= 6 && newPw.value === confirmPw.value)
 
 async function changePassword(): Promise<void> {
+  newPwTouched.value = true
   if (!pwValid.value || savingPw.value) return
   pwError.value = ''
   savingPw.value = true
   try {
     await userApi.changePassword(oldPw.value, newPw.value)
     oldPw.value = newPw.value = confirmPw.value = ''
+    newPwTouched.value = false
     app.notify('ok', t('account.passwordChanged'))
   } catch (e) {
     pwError.value = writeErrorMessage(e, { rejected: t('account.passwordFailed'), unknown: t('account.passwordUnknown') })
@@ -87,8 +94,10 @@ async function changePassword(): Promise<void> {
     <dl class="rule-double mt-5 grid grid-cols-[8rem_1fr] gap-y-2 pb-5 text-sm">
       <dt class="label self-center">{{ t('account.email') }}</dt>
       <dd>{{ auth.user?.email }}</dd>
-      <dt class="label self-center">{{ t('account.role') }}</dt>
-      <dd>{{ auth.isAdmin ? t('account.roleAdmin') : t('account.roleUser') }}</dd>
+      <template v-if="auth.isAdmin">
+        <dt class="label self-center" data-testid="account-role-label">{{ t('account.role') }}</dt>
+        <dd data-testid="account-role-value">{{ t('account.roleAdmin') }}</dd>
+      </template>
       <dt class="label self-center">{{ t('account.concurrency') }}</dt>
       <dd class="num">{{ auth.user?.concurrency ?? '—' }}</dd>
       <dt class="label self-center">{{ t('account.since') }}</dt>
@@ -123,8 +132,15 @@ async function changePassword(): Promise<void> {
         </label>
         <label class="block">
           <span class="label">{{ t('auth.newPassword') }}</span>
-          <input v-model="newPw" class="field mt-1" type="password" autocomplete="new-password" />
-          <span class="mt-1 block text-xs text-ink-3">{{ t('auth.passwordRule') }}</span>
+          <input
+            v-model="newPw"
+            class="field mt-1"
+            type="password"
+            autocomplete="new-password"
+            :aria-invalid="newPwInvalid ? 'true' : undefined"
+            @blur="newPwTouched = true"
+          />
+          <span class="mt-1 block text-xs" :class="newPwInvalid ? 'text-seal' : 'text-ink-3'" data-testid="account-newpw-hint">{{ t('auth.passwordRule') }}</span>
         </label>
         <label class="block">
           <span class="label">{{ t('auth.confirmPassword') }}</span>

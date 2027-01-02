@@ -54,7 +54,7 @@ const year = new Date().getFullYear()
           <CommunityLink kind="link" />
           <a :href="AITP_URL" target="_blank" rel="noopener noreferrer">{{ t('landing.aitpGithub') }}</a>
           <a v-if="docUrl" :href="docUrl" target="_blank" rel="noopener noreferrer">{{ t('landing.docs') }}</a>
-          <span v-if="contact" class="min-w-0 [overflow-wrap:anywhere]">{{ t('landing.contact') }} {{ contact }}</span>
+          <span v-if="contact" class="min-w-0 [overflow-wrap:anywhere]">{{ t('landing.contact', { contact }) }}</span>
         </nav>
         <p class="num">© {{ year }} {{ app.siteName }}</p>
       </div>

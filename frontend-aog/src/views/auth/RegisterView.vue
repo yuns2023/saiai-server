@@ -32,6 +32,9 @@ const turnstileKey = computed(() => (s.value?.turnstile_enabled ? s.value.turnst
 const email = ref('')
 const password = ref('')
 const confirm = ref('')
+const emailTouched = ref(false)
+const passwordTouched = ref(false)
+const confirmTouched = ref(false)
 const verifyCode = ref('')
 const invite = ref(typeof route.query.invite === 'string' ? route.query.invite : '')
 const promo = ref(typeof route.query.promo === 'string' ? route.query.promo : '')
@@ -47,13 +50,26 @@ const inviteError = ref('')
 const notice = ref('')
 let tick: number | undefined
 
+const emailFormatOk = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim().toLowerCase()))
 const emailOk = computed(() => {
   const v = email.value.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return false
+  if (!emailFormatOk.value) return false
   return suffixes.value.length === 0 || suffixes.value.some((sfx) => v.endsWith(sfx.toLowerCase()))
 })
+const emailInvalid = computed(() => emailTouched.value && email.value.trim() !== '' && !emailOk.value)
+const emailErrorText = computed(() => {
+  if (!emailInvalid.value) return ''
+  return emailFormatOk.value ? t('apiErrors.EMAIL_SUFFIX_NOT_ALLOWED') : t('apiErrors.INVALID_EMAIL')
+})
 const passwordOk = computed(() => password.value.length >= 6)
+const passwordInvalid = computed(() => passwordTouched.value && password.value !== '' && !passwordOk.value)
 const confirmOk = computed(() => confirm.value === password.value)
+const confirmInvalid = computed(
+  () =>
+    (confirmTouched.value || (confirm.value.length > 0 && confirm.value.length >= password.value.length)) &&
+    confirm.value !== '' &&
+    !confirmOk.value
+)
 const ready = computed(
   () =>
     emailOk.value &&
@@ -100,6 +116,9 @@ async function sendCode(): Promise<void> {
 }
 
 async function submit(): Promise<void> {
+  emailTouched.value = true
+  passwordTouched.value = true
+  confirmTouched.value = true
   if (!ready.value || busy.value) return
   // With email verification the backend already checked Turnstile when the code was sent.
   if (turnstileKey.value && !needCode.value && !turnstileToken.value) {
@@ -177,12 +196,15 @@ async function submit(): Promise<void> {
           type="email"
           autocomplete="email"
           inputmode="email"
-          :aria-invalid="email && !emailOk ? 'true' : undefined"
+          :aria-invalid="emailInvalid ? 'true' : undefined"
+          :aria-describedby="emailErrorText ? 'register-email-error' : undefined"
           required
           :autofocus="!needInvite || !!invite"
           data-testid="register-email"
+          @blur="emailTouched = true"
         />
-        <span v-if="suffixes.length" class="mt-1 block text-xs text-ink-3">{{ t('auth.emailSuffixHint', { list: suffixes.join(' / ') }) }}</span>
+        <span v-if="emailErrorText" id="register-email-error" class="mt-1 block text-xs text-seal" data-testid="register-email-error">{{ emailErrorText }}</span>
+        <span v-else-if="suffixes.length" class="mt-1 block text-xs text-ink-3">{{ t('auth.emailSuffixHint', { list: suffixes.join(' / ') }) }}</span>
       </label>
 
       <div v-if="needCode">
@@ -205,10 +227,11 @@ async function submit(): Promise<void> {
           class="field mt-1"
           type="password"
           autocomplete="new-password"
-          :aria-invalid="password && !passwordOk ? 'true' : undefined"
+          :aria-invalid="passwordInvalid ? 'true' : undefined"
           required
+          @blur="passwordTouched = true"
         />
-        <span class="mt-1 block text-xs text-ink-3">{{ t('auth.passwordRule') }}</span>
+        <span class="mt-1 block text-xs" :class="passwordInvalid ? 'text-seal' : 'text-ink-3'">{{ t('auth.passwordRule') }}</span>
       </label>
 
       <label class="block">
@@ -218,10 +241,11 @@ async function submit(): Promise<void> {
           class="field mt-1"
           type="password"
           autocomplete="new-password"
-          :aria-invalid="confirm && !confirmOk ? 'true' : undefined"
+          :aria-invalid="confirmInvalid ? 'true' : undefined"
           required
+          @blur="confirmTouched = true"
         />
-        <span v-if="confirm && !confirmOk" class="mt-1 block text-xs text-seal">{{ t('auth.passwordMismatch') }}</span>
+        <span v-if="confirmInvalid" class="mt-1 block text-xs text-seal">{{ t('auth.passwordMismatch') }}</span>
       </label>
 
       <label v-if="promoOn" class="block">

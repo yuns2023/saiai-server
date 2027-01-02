@@ -176,11 +176,14 @@ async function submitInvite(): Promise<void> {
     </form>
 
     <form v-else-if="stage === 'invitation'" class="space-y-4" novalidate @submit.prevent="submitInvite">
-      <label class="block">
-        <span class="label">{{ t('auth.inviteCode') }}</span>
-        <input v-model="invite" class="field mt-1" autocomplete="off" required autofocus />
-        <InviteHint />
-      </label>
+      <div>
+        <label class="block">
+          <span class="label">{{ t('auth.inviteCode') }}</span>
+          <input v-model="invite" class="field mt-1" autocomplete="off" required autofocus />
+          <InviteHint />
+        </label>
+        <CommunityLink kind="register" class="mt-1 block text-xs text-ink-3" />
+      </div>
       <p v-if="formError" class="text-sm text-seal" role="alert">{{ formError }}<CommunityLink v-if="needsAdmin(formError)" kind="admin" /></p>
       <button type="submit" class="btn btn-primary h-10 w-full" :disabled="busy || !invite.trim()">
         {{ busy ? t('auth.creating') : t('auth.createAccount') }}

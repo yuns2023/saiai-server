@@ -47,10 +47,15 @@ describe('FaqView', () => {
     expect(answer).toMatch(/not billed/i)
   })
 
-  it('states the earnings figures from the single source', () => {
+  it('states the earnings figures and supported hosting platforms dynamically from the single source', () => {
     const text = mountFaq().find('main').text()
+    expect(text).toContain('You can host and share Claude Code, Codex subscriptions.')
     expect(text).toContain(`${OWNER_SHARE_PERCENT}%`)
     expect(text).toContain(`${EARNING_FREEZE_DAYS} days`)
+    const allTools = mountFaq({ antigravity_user_visible_enabled: true, grok_user_visible_enabled: true }).find('main').text()
+    expect(allTools).toContain('You can host and share Claude Code, Codex, Antigravity, Grok subscriptions.')
+    i18n.global.locale.value = 'zh'
+    expect(mountFaq().find('main').text()).toContain('当前支持托管与共享 Claude Code、Codex 订阅号。')
   })
 
   it('states that earnings can be withdrawn as USDT on Solana, with the minimum from the single source', () => {

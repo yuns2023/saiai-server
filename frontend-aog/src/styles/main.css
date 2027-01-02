@@ -101,7 +101,6 @@
     background: var(--paper);
     color: var(--ink);
     font-family: var(--font-sans);
-    font-size: 16px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -241,7 +240,8 @@
     border-color: var(--ink-3);
   }
   .field:focus {
-    outline: none;
+    outline: 2px solid transparent;
+    outline-offset: -1px;
     border-color: var(--blue);
     box-shadow: 0 0 0 1px var(--blue);
   }
@@ -259,6 +259,9 @@
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
     background-size: 1rem;
+  }
+  .dark select.field {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%238a94aa' stroke-width='1.6'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
   }
 
   /* Statement table: ruled lines, no zebra, no cards. */

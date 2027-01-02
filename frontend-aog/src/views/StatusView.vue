@@ -250,15 +250,16 @@ const noticeWindow = computed(() => {
           <h2 class="rule-double pb-2.5 text-lg font-semibold">{{ t('status.section') }}</h2>
           <p v-if="!data.tiers.length" class="py-4 text-sm text-ink-2" data-test="empty">{{ t('status.empty') }}</p>
           <div v-else class="mt-1">
+            <p class="pt-2 text-xs text-ink-3" data-test="section-note">{{ t('status.sectionNote') }}</p>
             <div v-for="group in tierGroups" :key="group.platform" :class="showPlatformHeaders ? 'mt-6 first:mt-3' : ''">
-              <h3 v-if="showPlatformHeaders" class="pb-1 text-xs font-semibold uppercase tracking-wider text-ink-3" data-test="platform-heading">{{ group.label }}</h3>
+              <h3 v-if="showPlatformHeaders" class="pb-1 text-xs font-medium text-ink-2" data-test="platform-heading">{{ group.label }}</h3>
               <ul>
                 <li v-for="tier in group.tiers" :key="tier.id" class="border-b border-rule-soft py-3.5" data-test="tier">
                   <div class="flex items-center justify-between gap-4">
                     <span class="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{{ tier.name }}</span>
                     <!-- A failed refresh or an old sample never looks current (green): the old value is greyed and labelled as the last check. -->
                     <span class="tag shrink-0" :class="stale ? 'tag-unknown' : STATE_CLASS[tier.state]" :data-state="tier.state" :data-stale="stale || undefined" data-test="chip">
-                      <span class="dot" aria-hidden="true" />{{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
+                      {{ stale ? t('status.lastState', { state: t(`status.state.${tier.state}`) }) : t(`status.state.${tier.state}`) }}
                     </span>
                   </div>
                   <!-- Price ladder: each 最高价 step and what it finds now (from the same check as the chip). No ladder sent = nothing drawn.
@@ -314,14 +315,6 @@ const noticeWindow = computed(() => {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
-.dot {
-  display: inline-block;
-  width: 0.4rem;
-  height: 0.4rem;
-  margin-right: 0.35rem;
-  border-radius: 9999px;
-  background: currentColor;
-}
 .tag-unknown {
   background: transparent;
   color: var(--ink-2);
@@ -331,9 +324,5 @@ const noticeWindow = computed(() => {
 .leader {
   align-self: center;
   border-bottom: 1px dotted var(--rule);
-}
-.tag-unknown .dot {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px currentColor;
 }
 </style>

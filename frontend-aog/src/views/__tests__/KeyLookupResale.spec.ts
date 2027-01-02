@@ -138,12 +138,12 @@ describe('KeyLookupView resale keys', () => {
     expect(zero.get('[data-testid=lookup-range-amount]').text()).toBe('$0.00')
   })
 
-  it('the page intro does not mention a balance for a resale key; normal keys keep it', async () => {
+  it('hides the page intro for a resale key result so balance is never mentioned; normal keys keep it', async () => {
     const w = await lookup(resale())
-    expect(w.get('[data-testid=lookup-lead]').text()).toBe("Check this key's usage and limits.")
+    expect(w.find('[data-testid=lookup-lead]').exists()).toBe(false)
     w.unmount()
     const zh = await lookup(resale(), 'zh')
-    expect(zh.get('[data-testid=lookup-lead]').text()).toBe('查看这个 Key 的用量和额度。')
+    expect(zh.find('[data-testid=lookup-lead]').exists()).toBe(false)
     zh.unmount()
     const normal = await lookup({ isValid: true, status: 'active', mode: 'unrestricted', billing: { type: 'wallet', balance: 1, balance_visible: true } })
     expect(normal.get('[data-testid=lookup-lead]').text()).toBe('No sign-in needed. Paste an API key to see its balance and recent requests.')

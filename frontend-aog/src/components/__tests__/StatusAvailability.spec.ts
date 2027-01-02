@@ -100,10 +100,24 @@ describe('StatusAvailability', () => {
     expect(w.find('[data-test="availability-numbers"]').text()).toContain('Failures 90.0%')
     expect(w.find('[data-test="availability-numbers"]').text()).toContain('not enough samples')
 
-    expect(w.find('[data-test="availability-summary"]').text()).toBe('Last 24 h (23 full hours): 1 normal · 0 degraded · 1 major · 21 not enough data')
+    expect(w.find('[data-test="availability-summary"]').text()).toBe('Last 24 h (23 full hours): 1 normal · 1 major · 21 not enough data')
+    expect(w.findAll('[data-test="availability-hint"]')).toHaveLength(1)
+    expect(w.find('[data-test="availability-hint"]').text()).toBe('Hover or tap a bar for details')
     expect(w.find('[data-test="availability-coverage"]').text()).toContain('Collected since')
     expect(w.find('[data-test="availability-generated"]').text()).toContain('2026-12-07 10:30')
     expect(w.find('[data-test="availability-method"]').text()).toContain('weighted per device and per minute')
+  })
+
+  it('summarizes 24h cleanly when all closed hours are normal', async () => {
+    const allOk: Record<number, Bucket> = {}
+    for (let i = 0; i < 23; i++) allOk[i] = closedOk
+    queue(ok(snapshot({ tiers: [tier({ hours: allOk })] })))
+    const w = mountIt()
+    await flushPromises()
+    expect(w.find('[data-test="availability-summary"]').text()).toBe('Last 24 h: 23/23 hours normal')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(w.find('[data-test="availability-summary"]').text()).toBe('近 24 小时：23/23 小时正常')
   })
 
   it('a no-data bucket says why and shows no number', async () => {
@@ -136,7 +150,7 @@ describe('StatusAvailability', () => {
     await w.find('[data-test="availability-tier"]').trigger('mouseleave')
     expect(w.find('[data-test="availability-partial-note"]').exists()).toBe(true)
     await current.trigger('click')
-    expect(w.find('[data-test="availability-detail"]').text()).toContain('Hover over or tap a bar')
+    expect(w.find('[data-test="availability-detail"]').text()).toBe('')
   })
 
   it('a 404 clears the section, and keeps probing so re-enabling recovers', async () => {
@@ -409,7 +423,10 @@ describe('StatusAvailability selection and freshness', () => {
     )
     const w = mountIt()
     await flushPromises()
-    expect(w.findAll('[data-test="availability-platform-heading"]').map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Grok'])
+    const headings = w.findAll('[data-test="availability-platform-heading"]')
+    expect(headings.map((h) => h.text())).toEqual(['Claude Code', 'Codex', 'Grok'])
+    for (const h of headings) expect(h.classes()).not.toContain('uppercase')
+    expect(w.findAll('[data-test="availability-hint"]')).toHaveLength(1)
     expect(w.findAll('[data-test="availability-tier"]').map((el) => el.find('p').text())).toEqual(['Max', 'Codex Plus', 'Grok Pro'])
   })
 })

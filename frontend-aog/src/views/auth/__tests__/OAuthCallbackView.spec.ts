@@ -161,4 +161,14 @@ describe('OAuthCallbackView', () => {
     expect(wrapper.find('[role=alert]').exists()).toBe(true)
     expect(api.exchangeOAuthHandoff).not.toHaveBeenCalled()
   })
+
+  it('shows the community invitation link in the OAuth invitation step when community_url is set', async () => {
+    const { useAppStore } = await import('@/stores/app')
+    api.exchangeOAuthHandoff.mockResolvedValue({ kind: 'invitation', pending_oauth_token: pending })
+    const { wrapper } = await mountAt('google', `#code=${code}`)
+    useAppStore().settings = { community_url: 'https://t.me/ccyou' } as never
+    await flushPromises()
+    const link = wrapper.get('[data-testid=community-register]')
+    expect(link.get('a').attributes('href')).toBe('https://t.me/ccyou')
+  })
 })

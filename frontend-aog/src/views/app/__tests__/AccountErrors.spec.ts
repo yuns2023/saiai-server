@@ -99,5 +99,28 @@ describe('AccountView password change', () => {
     await forms[1].trigger('submit')
     await flushPromises()
     expect(forms[1].get('[role=alert]').text()).toBe(i18n.global.t('account.passwordUnknown'))
+
+    // Editing any password field clears the previous error.
+    await pw[0].setValue('other')
+    expect(forms[1].find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('flags a short new password only after blur', async () => {
+    const { w } = await mountAccount()
+    const pw = w.findAll('form')[1].findAll('input[type=password]')
+    await pw[1].setValue('123')
+    expect(pw[1].attributes('aria-invalid')).toBeUndefined()
+    await pw[1].trigger('blur')
+    expect(pw[1].attributes('aria-invalid')).toBe('true')
+    expect(w.get('[data-testid=account-newpw-hint]').classes()).toContain('text-seal')
+  })
+
+  it('shows the role row only for administrators', async () => {
+    const { w } = await mountAccount()
+    expect(w.find('[data-testid=account-role-label]').exists()).toBe(false)
+    useAuthStore().$patch({ user: { id: 1, email: 'a@example.com', username: 'old', role: 'admin', concurrency: 5 } as unknown as User })
+    await flushPromises()
+    expect(w.get('[data-testid=account-role-label]').text()).toBe('身份')
+    expect(w.get('[data-testid=account-role-value]').text()).toBe('管理员')
   })
 })

@@ -30,4 +30,18 @@ describe('PublicLayout status link', () => {
     i18n.global.locale.value = 'zh'
     expect(footerTargets({ status_page_enabled: true })).toContainEqual(['/status', '状态'])
   })
+
+  it('renders contact info without an extra space after the full-width Chinese colon', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAppStore().settings = { contact_info: 'help@ccyou.dev' } as PublicSettings
+    i18n.global.locale.value = 'zh'
+    const zh = mount(PublicLayout, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    expect(zh.find('footer').text()).toContain('联系方式：help@ccyou.dev')
+    expect(zh.find('footer').text()).not.toContain('联系方式： help@ccyou.dev')
+
+    i18n.global.locale.value = 'en'
+    const en = mount(PublicLayout, { global: { plugins: [pinia, i18n], stubs: { RouterLink: RouterLinkStub } } })
+    expect(en.find('footer').text()).toContain('Contact: help@ccyou.dev')
+  })
 })

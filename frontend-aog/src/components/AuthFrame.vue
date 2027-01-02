@@ -2,7 +2,7 @@
 import { useAppStore } from '@/stores/app'
 import PrefsMenu from './PrefsMenu.vue'
 
-defineProps<{ title: string; lead?: string }>()
+withDefaults(defineProps<{ title: string; lead?: string; requireSettings?: boolean }>(), { requireSettings: true })
 const app = useAppStore()
 </script>
 
@@ -12,7 +12,6 @@ const app = useAppStore()
       <RouterLink to="/" class="flex items-center gap-2 text-ink no-underline">
         <img v-if="app.siteLogo" :src="app.siteLogo" alt="" class="h-6 w-6 rounded-sm object-contain" />
         <span class="text-md font-semibold tracking-tight">{{ app.siteName }}</span>
-        <span v-if="app.siteSubtitle" class="hidden text-sm text-ink-3 sm:inline">{{ app.siteSubtitle }}</span>
       </RouterLink>
       <PrefsMenu compact />
     </header>
@@ -21,7 +20,7 @@ const app = useAppStore()
         <h1 class="rule-double pb-3 text-xl font-semibold tracking-tight">{{ title }}</h1>
         <p v-if="lead" class="mt-3 text-sm text-ink-2">{{ lead }}</p>
         <div class="mt-6">
-          <p v-if="app.settingsFailed" class="text-sm text-seal" role="alert">
+          <p v-if="requireSettings && app.settingsFailed" class="text-sm text-seal" role="alert">
             {{ $t('auth.settingsFailed') }}
             <button type="button" class="btn btn-quiet btn-sm" @click="app.loadSettings(true)">{{ $t('common.retry') }}</button>
           </p>

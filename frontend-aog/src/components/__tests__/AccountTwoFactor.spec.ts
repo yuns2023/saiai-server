@@ -278,4 +278,15 @@ describe('AccountTwoFactor', () => {
     await button(w, 'Turn on').trigger('click')
     expect(w.find('input[type=password]').exists()).toBe(true)
   })
+
+  it('hides the app-list intro when two-step verification is already enabled', async () => {
+    api.status.mockResolvedValueOnce(off)
+    const offCard = await mountCard()
+    expect(offCard.find('[data-testid=totp-intro]').exists()).toBe(true)
+    offCard.unmount()
+
+    api.status.mockResolvedValueOnce(on)
+    const onCard = await mountCard()
+    expect(onCard.find('[data-testid=totp-intro]').exists()).toBe(false)
+  })
 })

@@ -287,4 +287,54 @@ describe('BillingView layout', () => {
     expect(w.get('[data-testid=history-section] h2').text()).toBe('Balance history')
     expect(w.get('[data-testid=crypto-network-solana-mainnet]').text()).toBe('SolanaCredited in about 1 min')
   })
+
+  it('expands and collapses balance history when there are more than 8 records', async () => {
+    history.mockResolvedValue(
+      Array.from({ length: 10 }, (_, i) => ({
+        id: i + 1,
+        code: `CODE-${i + 1}`,
+        type: 'balance',
+        value: i + 1,
+        status: 'used',
+        used_at: '2026-12-01T00:00:00Z',
+        created_at: '2026-12-01T00:00:00Z'
+      }))
+    )
+    const w = await mountView()
+    expect(w.findAll('[data-testid=redeem-history] tbody tr')).toHaveLength(8)
+    const toggle = w.get('[data-testid=history-toggle]')
+    expect(toggle.text()).toBe('显示全部（共 10 条）')
+    await toggle.trigger('click')
+    expect(w.findAll('[data-testid=redeem-history] tbody tr')).toHaveLength(10)
+    expect(toggle.text()).toBe('收起')
+    await toggle.trigger('click')
+    expect(w.findAll('[data-testid=redeem-history] tbody tr')).toHaveLength(8)
+  })
+
+  it('hides the empty purchases section while the purchase form is folded and shows it once opened', async () => {
+    const w = await mountView(100)
+    expect(w.find('[data-testid=purchases-section]').exists()).toBe(false)
+    await w.get('[data-testid=purchase-toggle]').trigger('click')
+    expect(w.find('[data-testid=purchases-section]').exists()).toBe(true)
+  })
+
+  it('marks USDT and purchase amount inputs invalid only after blur, with an inline range hint', async () => {
+    const w = await mountView(100)
+    const cryptoInput = w.get('[data-testid=crypto-amount-input]')
+    await cryptoInput.setValue('')
+    expect(cryptoInput.attributes('aria-invalid')).toBeUndefined()
+    expect(w.get('[data-testid=crypto-amount-hint]').classes()).toContain('text-ink-3')
+    await cryptoInput.trigger('blur')
+    expect(cryptoInput.attributes('aria-invalid')).toBe('true')
+    expect(w.get('[data-testid=crypto-amount-hint]').classes()).toContain('text-seal')
+
+    await w.get('[data-testid=purchase-toggle]').trigger('click')
+    const purchaseInput = w.get('[data-testid=purchase-amount]')
+    await purchaseInput.setValue('')
+    expect(purchaseInput.attributes('aria-invalid')).toBeUndefined()
+    expect(w.find('[data-testid=purchase-amount-error]').exists()).toBe(false)
+    await purchaseInput.trigger('blur')
+    expect(purchaseInput.attributes('aria-invalid')).toBe('true')
+    expect(w.get('[data-testid=purchase-amount-error]').text()).toContain('面额')
+  })
 })
