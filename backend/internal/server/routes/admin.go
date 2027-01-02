@@ -453,12 +453,16 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		adminSettings.GET("/jev/categories", h.Admin.Setting.GetJevCategories)
 		adminSettings.GET("/jev", h.Admin.Setting.GetJevSettings)
 		adminSettings.PUT("/jev", h.Admin.Setting.UpdateJevSettings)
-		// Antigravity re-introduction switches (PR-G1, all default off).
+		// Antigravity re-introduction switches (PR-G1, all default off) and outbound UA identity.
 		adminSettings.GET("/antigravity", h.Admin.Setting.GetAntigravitySwitches)
 		adminSettings.PUT("/antigravity", h.Admin.Setting.UpdateAntigravitySwitches)
-		// Grok platform runtime switches (all default off).
+		adminSettings.GET("/antigravity/client-identity", h.Admin.Setting.GetAntigravityClientIdentity)
+		adminSettings.PUT("/antigravity/client-identity", h.Admin.Setting.UpdateAntigravityClientIdentity)
+		// Grok platform runtime switches (all default off) and outbound client identity.
 		adminSettings.GET("/grok-switches", h.Admin.Setting.GetGrokSwitches)
 		adminSettings.PUT("/grok-switches", h.Admin.Setting.UpdateGrokSwitches)
+		adminSettings.GET("/grok/client-identity", h.Admin.Setting.GetGrokClientIdentity)
+		adminSettings.PUT("/grok/client-identity", h.Admin.Setting.UpdateGrokClientIdentity)
 		adminSettings.GET("/chatgpt-billing", h.Admin.Setting.GetChatGPTBillingSettings)
 		adminSettings.PUT("/chatgpt-billing", h.Admin.Setting.UpdateChatGPTBillingSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)

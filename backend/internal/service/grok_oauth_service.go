@@ -1018,7 +1018,7 @@ func (s *GrokOAuthService) TestAccountConnection(ctx context.Context, account *A
 		}
 		return nil, &grok.OAuthError{Kind: grok.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
-	return s.client.FetchUserSubscription(ctx, accessToken, proxyURL)
+	return s.client.FetchUserSubscription(withGrokNormalizedIdentity(ctx), accessToken, proxyURL)
 }
 
 // RetrieveBillingForAccount performs a non-billable quota query calling
@@ -1062,7 +1062,8 @@ func (s *GrokOAuthService) RetrieveBillingForAccount(ctx context.Context, accoun
 		}
 		return nil, &grok.OAuthError{Kind: grok.ErrKindTransient, SafeMessage: "account proxy unavailable"}
 	}
-	resp, err := s.client.FetchBilling(ctx, accessToken, proxyURL)
+	billingCtx := withGrokNormalizedIdentity(ctx)
+	resp, err := s.client.FetchBilling(billingCtx, accessToken, proxyURL)
 	if err == nil {
 		return resp, nil
 	}
@@ -1071,7 +1072,7 @@ func (s *GrokOAuthService) RetrieveBillingForAccount(ctx context.Context, accoun
 		if res, rErr := s.RefreshAccount(ctx, active.ID, GrokRefreshManual); rErr == nil && res != nil && res.Account != nil {
 			freshToken := strings.TrimSpace(res.Account.GetCredential("access_token"))
 			if freshToken != "" && freshToken != accessToken {
-				return s.client.FetchBilling(ctx, freshToken, proxyURL)
+				return s.client.FetchBilling(billingCtx, freshToken, proxyURL)
 			}
 		}
 	}
@@ -1226,7 +1227,7 @@ func (s *GrokOAuthService) persistSessionPollState(ctx context.Context, sessionI
 }
 
 func (s *GrokOAuthService) verifySubscription(ctx context.Context, accessToken, proxyURL string) (*grok.UserSubscriptionResponse, error) {
-	sub, err := s.client.FetchUserSubscription(ctx, accessToken, proxyURL)
+	sub, err := s.client.FetchUserSubscription(withGrokNormalizedIdentity(ctx), accessToken, proxyURL)
 	if err != nil {
 		slog.Warn("grok_oauth.subscription_check_failed", "error", err)
 		return nil, ErrGrokSubscriptionCheckFailed

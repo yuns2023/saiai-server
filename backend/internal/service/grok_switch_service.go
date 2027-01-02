@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/grok"
 )
 
 // Grok switch setting keys. Absent or any value other than exactly "true" is
@@ -18,6 +20,12 @@ const (
 	SettingKeyGrokUserVisibleEnabled = "grok_user_visible_enabled"
 	SettingKeyGrokSchedulingEnabled  = "grok_scheduling_enabled"
 	SettingKeyGrokGatewayEnabled     = "grok_gateway_enabled"
+
+	// Outbound client identity normalization settings. NormalizeEnabled defaults
+	// to true unless explicitly stored as "false".
+	SettingKeyGrokUANormalizeEnabled = "grok_ua_normalize_enabled"
+	SettingKeyGrokClientVersion      = "grok_client_version"
+	SettingKeyGrokClientIdentifier   = "grok_client_identifier"
 )
 
 var grokSwitchKeys = []string{
@@ -27,8 +35,58 @@ var grokSwitchKeys = []string{
 	SettingKeyGrokGatewayEnabled,
 }
 
+var grokClientIdentityKeys = []string{
+	SettingKeyGrokUANormalizeEnabled,
+	SettingKeyGrokClientVersion,
+	SettingKeyGrokClientIdentifier,
+}
+
+var grokAllRefreshKeys = []string{
+	SettingKeyGrokPlatformEnabled,
+	SettingKeyGrokUserVisibleEnabled,
+	SettingKeyGrokSchedulingEnabled,
+	SettingKeyGrokGatewayEnabled,
+	SettingKeyGrokUANormalizeEnabled,
+	SettingKeyGrokClientVersion,
+	SettingKeyGrokClientIdentifier,
+}
+
 // GrokSwitches is the stored (not dependency-applied) switch state.
 type GrokSwitches = domain.GrokSwitches
+
+// GrokClientIdentity is the outbound client version/UA normalization policy.
+type GrokClientIdentity = domain.GrokClientIdentity
+
+// GrokClientIdentityUpdate is a partial update: nil keeps the stored value.
+type GrokClientIdentityUpdate struct {
+	NormalizeEnabled *bool   `json:"normalize_enabled"`
+	ClientIdentifier *string `json:"client_identifier"`
+	ClientVersion    *string `json:"client_version"`
+}
+
+// ErrGrokClientIdentityInvalid reports an invalid client_identifier or client_version update.
+var ErrGrokClientIdentityInvalid = errors.New("grok client identity: invalid client_identifier or client_version")
+
+// ParseGrokClientIdentity reads stored values; NormalizeEnabled defaults to
+// true unless explicitly stored as "false".
+func ParseGrokClientIdentity(values map[string]string) GrokClientIdentity {
+	norm := domain.DefaultGrokClientIdentity()
+	if raw, ok := values[SettingKeyGrokUANormalizeEnabled]; ok {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "false" {
+			norm.NormalizeEnabled = false
+		} else if trimmed == "true" {
+			norm.NormalizeEnabled = true
+		}
+	}
+	if ident := strings.TrimSpace(values[SettingKeyGrokClientIdentifier]); grok.ValidateClientIdentifier(ident) {
+		norm.ClientIdentifier = ident
+	}
+	if ver := strings.TrimSpace(values[SettingKeyGrokClientVersion]); grok.ValidateClientVersion(ver) {
+		norm.ClientVersion = ver
+	}
+	return norm.Normalized()
+}
 
 // GrokSwitchesUpdate is a partial update: nil keeps the stored value.
 type GrokSwitchesUpdate struct {
@@ -214,14 +272,25 @@ func (s *GrokSwitchService) refresh(ctx context.Context) (GrokSwitches, bool, er
 	defer cancel()
 	s.mu.Lock()
 	prevEff := domain.CurrentGrokSwitches()
-	sw, err := s.Get(readCtx)
-	if err != nil {
+	if s == nil || s.settingRepo == nil {
 		domain.SetGrokSwitches(GrokSwitches{})
 		userVisibleChanged := prevEff.UserVisibleEnabled
 		s.mu.Unlock()
-		return GrokSwitches{}, userVisibleChanged, err
+		return GrokSwitches{}, userVisibleChanged, fmt.Errorf("grok switches: no setting repository")
 	}
+	values, err := s.settingRepo.GetMultiple(readCtx, grokAllRefreshKeys)
+	if err != nil {
+		// Switches fail closed to all-off; client identity keeps its last-known-good
+		// (or default) policy so transient DB reads never leak raw client versions.
+		domain.SetGrokSwitches(GrokSwitches{})
+		userVisibleChanged := prevEff.UserVisibleEnabled
+		s.mu.Unlock()
+		return GrokSwitches{}, userVisibleChanged, fmt.Errorf("grok switches: %w", err)
+	}
+	sw := ParseGrokSwitches(values)
+	identity := ParseGrokClientIdentity(values)
 	domain.SetGrokSwitches(sw)
+	domain.SetGrokClientIdentity(identity)
 	nextEff := domain.CurrentGrokSwitches()
 	shouldNotify := !prevEff.SchedulingEnabled && nextEff.SchedulingEnabled
 	userVisibleChanged := prevEff.UserVisibleEnabled != nextEff.UserVisibleEnabled
@@ -230,6 +299,75 @@ func (s *GrokSwitchService) refresh(ctx context.Context) (GrokSwitches, bool, er
 		s.signalSchedulingEnabled()
 	}
 	return sw, userVisibleChanged, nil
+}
+
+// GetClientIdentity reads the stored Grok outbound client identity policy from
+// the database without mutating process-wide state.
+func (s *GrokSwitchService) GetClientIdentity(ctx context.Context) (GrokClientIdentity, error) {
+	if s == nil || s.settingRepo == nil {
+		return GrokClientIdentity{}, fmt.Errorf("grok client identity: no setting repository")
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, grokClientIdentityKeys)
+	if err != nil {
+		return GrokClientIdentity{}, fmt.Errorf("grok client identity: %w", err)
+	}
+	return ParseGrokClientIdentity(values), nil
+}
+
+// UpdateClientIdentityWithBefore validates and persists partial updates to the
+// Grok outbound client identity policy, then republishes only the identity
+// state (leaving feature-gate switches untouched).
+func (s *GrokSwitchService) UpdateClientIdentityWithBefore(ctx context.Context, in GrokClientIdentityUpdate) (before GrokClientIdentity, beforeErr error, after GrokClientIdentity, err error) {
+	if s == nil || s.settingRepo == nil {
+		return GrokClientIdentity{}, fmt.Errorf("grok client identity: no setting repository"), GrokClientIdentity{}, fmt.Errorf("grok client identity: no setting repository")
+	}
+	values := map[string]string{}
+	if in.NormalizeEnabled != nil {
+		values[SettingKeyGrokUANormalizeEnabled] = fmt.Sprintf("%t", *in.NormalizeEnabled)
+	}
+	if in.ClientIdentifier != nil {
+		ident := strings.TrimSpace(*in.ClientIdentifier)
+		if !grok.ValidateClientIdentifier(ident) {
+			return GrokClientIdentity{}, nil, GrokClientIdentity{}, ErrGrokClientIdentityInvalid
+		}
+		values[SettingKeyGrokClientIdentifier] = ident
+	}
+	if in.ClientVersion != nil {
+		ver := strings.TrimSpace(*in.ClientVersion)
+		if !grok.ValidateClientVersion(ver) {
+			return GrokClientIdentity{}, nil, GrokClientIdentity{}, ErrGrokClientIdentityInvalid
+		}
+		values[SettingKeyGrokClientVersion] = ver
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	before, beforeErr = s.GetClientIdentity(ctx)
+	if len(values) > 0 {
+		if writeErr := s.settingRepo.SetMultiple(ctx, values); writeErr != nil {
+			_, _ = s.refreshClientIdentity(ctx)
+			return before, beforeErr, GrokClientIdentity{}, fmt.Errorf("%w: %v", ErrGrokSwitchWriteFailed, writeErr)
+		}
+	}
+	after, reloadErr := s.refreshClientIdentity(ctx)
+	if reloadErr != nil {
+		return before, beforeErr, GrokClientIdentity{}, fmt.Errorf("%w: %v", ErrGrokSwitchReloadFailed, reloadErr)
+	}
+	return before, beforeErr, after, nil
+}
+
+func (s *GrokSwitchService) refreshClientIdentity(ctx context.Context) (GrokClientIdentity, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grokSwitchReadTimeout)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, err := s.GetClientIdentity(readCtx)
+	if err != nil {
+		return GrokClientIdentity{}, err
+	}
+	domain.SetGrokClientIdentity(id)
+	return id, nil
 }
 
 // Update writes the given switches (nil keeps the stored value), then

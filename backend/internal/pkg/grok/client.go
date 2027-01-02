@@ -343,11 +343,15 @@ func (c *Client) FetchUserSubscription(ctx context.Context, accessToken, proxyUR
 	if err != nil {
 		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build user subscription request"}
 	}
+	ident, ver, ua := c.clientIdentifier, c.clientVersion, c.userAgent
+	if override, ok := RequestIdentityFromContext(ctx); ok {
+		ident, ver, ua = override.ClientIdentifier, override.ClientVersion, override.UserAgent
+	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	req.Header.Set(TokenAuthHeaderName, TokenAuthHeaderValue)
-	req.Header.Set("x-grok-client-identifier", c.clientIdentifier)
-	req.Header.Set("x-grok-client-version", c.clientVersion)
-	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("x-grok-client-identifier", ident)
+	req.Header.Set("x-grok-client-version", ver)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "application/json")
 
 	status, body, err := c.doRequest(ctx, req, proxyURL)
@@ -376,11 +380,15 @@ func (c *Client) FetchBilling(ctx context.Context, accessToken, proxyURL string)
 	if err != nil {
 		return nil, &OAuthError{Kind: ErrKindTransient, SafeMessage: "failed to build billing request"}
 	}
+	ident, ver, ua := c.clientIdentifier, c.clientVersion, c.userAgent
+	if override, ok := RequestIdentityFromContext(ctx); ok {
+		ident, ver, ua = override.ClientIdentifier, override.ClientVersion, override.UserAgent
+	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	req.Header.Set(TokenAuthHeaderName, TokenAuthHeaderValue)
-	req.Header.Set("x-grok-client-identifier", c.clientIdentifier)
-	req.Header.Set("x-grok-client-version", c.clientVersion)
-	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("x-grok-client-identifier", ident)
+	req.Header.Set("x-grok-client-version", ver)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "application/json")
 
 	status, body, err := c.doRequest(ctx, req, proxyURL)

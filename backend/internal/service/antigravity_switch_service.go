@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 )
 
 // Antigravity switch setting keys (PR-G1). Absent or any value other than
@@ -18,6 +20,12 @@ const (
 	SettingKeyAntigravityUserVisibleEnabled = "antigravity_user_visible_enabled"
 	SettingKeyAntigravitySchedulingEnabled  = "antigravity_scheduling_enabled"
 	SettingKeyAntigravityGatewayEnabled     = "antigravity_gateway_enabled"
+
+	// Outbound User-Agent normalization settings. NormalizeEnabled defaults to
+	// true unless explicitly stored as "false".
+	SettingKeyAntigravityUANormalizeEnabled = "antigravity_ua_normalize_enabled"
+	SettingKeyAntigravityClientVersion      = "antigravity_client_version"
+	SettingKeyAntigravityClientCL           = "antigravity_client_cl"
 )
 
 var antigravitySwitchKeys = []string{
@@ -27,8 +35,58 @@ var antigravitySwitchKeys = []string{
 	SettingKeyAntigravityGatewayEnabled,
 }
 
+var antigravityClientIdentityKeys = []string{
+	SettingKeyAntigravityUANormalizeEnabled,
+	SettingKeyAntigravityClientVersion,
+	SettingKeyAntigravityClientCL,
+}
+
+var antigravityAllRefreshKeys = []string{
+	SettingKeyAntigravityPlatformEnabled,
+	SettingKeyAntigravityUserVisibleEnabled,
+	SettingKeyAntigravitySchedulingEnabled,
+	SettingKeyAntigravityGatewayEnabled,
+	SettingKeyAntigravityUANormalizeEnabled,
+	SettingKeyAntigravityClientVersion,
+	SettingKeyAntigravityClientCL,
+}
+
 // AntigravitySwitches is the stored (not dependency-applied) switch state.
 type AntigravitySwitches = domain.AntigravitySwitches
+
+// AntigravityClientIdentity is the outbound User-Agent normalization policy.
+type AntigravityClientIdentity = domain.AntigravityClientIdentity
+
+// AntigravityClientIdentityUpdate is a partial update: nil keeps the stored value.
+type AntigravityClientIdentityUpdate struct {
+	NormalizeEnabled *bool   `json:"normalize_enabled"`
+	ClientVersion    *string `json:"client_version"`
+	ClientCL         *string `json:"client_cl"`
+}
+
+// ErrAntigravityClientIdentityInvalid reports an invalid client_version or client_cl update.
+var ErrAntigravityClientIdentityInvalid = errors.New("antigravity client identity: invalid client_version or client_cl")
+
+// ParseAntigravityClientIdentity reads stored values; NormalizeEnabled defaults
+// to true unless explicitly stored as "false".
+func ParseAntigravityClientIdentity(values map[string]string) AntigravityClientIdentity {
+	norm := domain.DefaultAntigravityClientIdentity()
+	if raw, ok := values[SettingKeyAntigravityUANormalizeEnabled]; ok {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "false" {
+			norm.NormalizeEnabled = false
+		} else if trimmed == "true" {
+			norm.NormalizeEnabled = true
+		}
+	}
+	if v := strings.TrimSpace(values[SettingKeyAntigravityClientVersion]); antigravity.ValidateClientVersion(v) {
+		norm.ClientVersion = v
+	}
+	if cl := strings.TrimSpace(values[SettingKeyAntigravityClientCL]); antigravity.ValidateClientCL(cl) {
+		norm.ClientCL = cl
+	}
+	return norm.Normalized()
+}
 
 // AntigravitySwitchesUpdate is a partial update: nil keeps the stored value.
 type AntigravitySwitchesUpdate struct {
@@ -220,14 +278,25 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 	defer cancel()
 	s.mu.Lock()
 	prevEff := domain.CurrentAntigravitySwitches()
-	sw, err := s.Get(readCtx)
-	if err != nil {
+	if s == nil || s.settingRepo == nil {
 		domain.SetAntigravitySwitches(AntigravitySwitches{})
 		userVisibleChanged := prevEff.UserVisibleEnabled
 		s.mu.Unlock()
-		return AntigravitySwitches{}, userVisibleChanged, err
+		return AntigravitySwitches{}, userVisibleChanged, fmt.Errorf("antigravity switches: no setting repository")
 	}
+	values, err := s.settingRepo.GetMultiple(readCtx, antigravityAllRefreshKeys)
+	if err != nil {
+		// Switches fail closed to all-off; client identity keeps its last-known-good
+		// (or default) policy so transient DB reads never leak raw client UAs.
+		domain.SetAntigravitySwitches(AntigravitySwitches{})
+		userVisibleChanged := prevEff.UserVisibleEnabled
+		s.mu.Unlock()
+		return AntigravitySwitches{}, userVisibleChanged, fmt.Errorf("antigravity switches: %w", err)
+	}
+	sw := ParseAntigravitySwitches(values)
+	identity := ParseAntigravityClientIdentity(values)
 	domain.SetAntigravitySwitches(sw)
+	domain.SetAntigravityClientIdentity(identity)
 	nextEff := domain.CurrentAntigravitySwitches()
 	shouldNotify := !prevEff.SchedulingEnabled && nextEff.SchedulingEnabled
 	userVisibleChanged := prevEff.UserVisibleEnabled != nextEff.UserVisibleEnabled
@@ -236,6 +305,75 @@ func (s *AntigravitySwitchService) refresh(ctx context.Context) (AntigravitySwit
 		s.signalSchedulingEnabled()
 	}
 	return sw, userVisibleChanged, nil
+}
+
+// GetClientIdentity reads the stored Antigravity outbound User-Agent policy
+// from the database without mutating process-wide state.
+func (s *AntigravitySwitchService) GetClientIdentity(ctx context.Context) (AntigravityClientIdentity, error) {
+	if s == nil || s.settingRepo == nil {
+		return AntigravityClientIdentity{}, fmt.Errorf("antigravity client identity: no setting repository")
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, antigravityClientIdentityKeys)
+	if err != nil {
+		return AntigravityClientIdentity{}, fmt.Errorf("antigravity client identity: %w", err)
+	}
+	return ParseAntigravityClientIdentity(values), nil
+}
+
+// UpdateClientIdentityWithBefore validates and persists partial updates to the
+// Antigravity outbound User-Agent policy, then republishes only the client
+// identity state (leaving feature-gate switches untouched).
+func (s *AntigravitySwitchService) UpdateClientIdentityWithBefore(ctx context.Context, in AntigravityClientIdentityUpdate) (before AntigravityClientIdentity, beforeErr error, after AntigravityClientIdentity, err error) {
+	if s == nil || s.settingRepo == nil {
+		return AntigravityClientIdentity{}, fmt.Errorf("antigravity client identity: no setting repository"), AntigravityClientIdentity{}, fmt.Errorf("antigravity client identity: no setting repository")
+	}
+	values := map[string]string{}
+	if in.NormalizeEnabled != nil {
+		values[SettingKeyAntigravityUANormalizeEnabled] = fmt.Sprintf("%t", *in.NormalizeEnabled)
+	}
+	if in.ClientVersion != nil {
+		v := strings.TrimSpace(*in.ClientVersion)
+		if !antigravity.ValidateClientVersion(v) {
+			return AntigravityClientIdentity{}, nil, AntigravityClientIdentity{}, ErrAntigravityClientIdentityInvalid
+		}
+		values[SettingKeyAntigravityClientVersion] = v
+	}
+	if in.ClientCL != nil {
+		cl := strings.TrimSpace(*in.ClientCL)
+		if !antigravity.ValidateClientCL(cl) {
+			return AntigravityClientIdentity{}, nil, AntigravityClientIdentity{}, ErrAntigravityClientIdentityInvalid
+		}
+		values[SettingKeyAntigravityClientCL] = cl
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	before, beforeErr = s.GetClientIdentity(ctx)
+	if len(values) > 0 {
+		if writeErr := s.settingRepo.SetMultiple(ctx, values); writeErr != nil {
+			_, _ = s.refreshClientIdentity(ctx)
+			return before, beforeErr, AntigravityClientIdentity{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchWriteFailed, writeErr)
+		}
+	}
+	after, reloadErr := s.refreshClientIdentity(ctx)
+	if reloadErr != nil {
+		return before, beforeErr, AntigravityClientIdentity{}, fmt.Errorf("%w: %v", ErrAntigravitySwitchReloadFailed, reloadErr)
+	}
+	return before, beforeErr, after, nil
+}
+
+func (s *AntigravitySwitchService) refreshClientIdentity(ctx context.Context) (AntigravityClientIdentity, error) {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), antigravitySwitchReadTimeout)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, err := s.GetClientIdentity(readCtx)
+	if err != nil {
+		return AntigravityClientIdentity{}, err
+	}
+	domain.SetAntigravityClientIdentity(id)
+	return id, nil
 }
 
 // Update writes the given switches (nil keeps the stored value), then

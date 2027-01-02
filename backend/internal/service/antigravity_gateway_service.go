@@ -497,6 +497,7 @@ func accountBelongsToAdminGroup(account *Account, groupID int64) bool {
 
 func (s *AntigravityGatewayService) buildUpstreamRequest(
 	ctx context.Context,
+	account *Account,
 	upstreamPath string,
 	rawQuery string,
 	rawBody []byte,
@@ -524,16 +525,13 @@ func (s *AntigravityGatewayService) buildUpstreamRequest(
 	}
 	req.Header.Set("Content-Type", ct)
 
-	ua := s.defaultUserAgent()
-	if trimmedUA := strings.TrimSpace(userAgent); trimmedUA != "" && len(trimmedUA) <= antigravity.MaxClientUserAgentBytes && !antigravity.HasControlChar(trimmedUA) {
-		ua = trimmedUA
-	}
+	ua := resolveAntigravityOutboundUserAgent(account, userAgent, s.defaultUserAgent())
 	req.Header.Set("User-Agent", ua)
 
 	if contentEncoding == pkghttputil.ContentEncodingGzip {
 		req.Header.Set("Content-Encoding", pkghttputil.ContentEncodingGzip)
 	}
-	if track := strings.TrimSpace(accountTrack); track != "" && len(track) <= antigravity.MaxAccountTrackBytes && !antigravity.HasControlChar(track) {
+	if track := resolveAntigravityOutboundAccountTrack(accountTrack); track != "" {
 		req.Header.Set("X-Aicode-Account-Track", track)
 	}
 	return req, nil
@@ -1373,6 +1371,7 @@ func (s *AntigravityGatewayService) attemptStream(
 		upstreamCtx, cancelUpstream := context.WithDeadline(context.WithoutCancel(reqCtx), deadline)
 		httpReq, err := s.buildUpstreamRequest(
 			upstreamCtx,
+			fresh,
 			AntigravityUpstreamStreamGenerateContent,
 			"alt=sse",
 			req.RawBody,
@@ -2281,6 +2280,7 @@ func (s *AntigravityGatewayService) executeControlUpstream(
 		attemptCtx, cancel := context.WithDeadline(reqCtx, deadline)
 		httpReq, err := s.buildUpstreamRequest(
 			attemptCtx,
+			fresh,
 			req.UpstreamPath,
 			"",
 			req.RawBody,

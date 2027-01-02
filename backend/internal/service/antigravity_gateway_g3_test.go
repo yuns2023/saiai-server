@@ -1385,8 +1385,39 @@ func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
 	require.Empty(t, w.Header().Get("Content-Encoding"))
 	require.Empty(t, w.Header().Get("Connection"))
 
-	// Request header allowlist enforced.
+	// Request header allowlist + default account-pinned identity normalization enforced.
 	require.Equal(t, "Bearer secret-upstream-tok", capturedHdr.Get("Authorization"))
+	require.Equal(t, antigravity.BuildNormalizedUserAgent(antigravity.DefaultClientVersion, antigravity.DefaultClientCL, "", acc.ID), capturedHdr.Get("User-Agent"))
+	require.Equal(t, antigravity.DefaultAccountTrack, capturedHdr.Get("X-Aicode-Account-Track"))
+
+	// Disabling normalization restores inbound User-Agent / X-Aicode-Account-Track passthrough.
+	domain.SetAntigravityClientIdentity(domain.AntigravityClientIdentity{
+		NormalizeEnabled: false,
+		ClientVersion:    antigravity.DefaultClientVersion,
+		ClientCL:         antigravity.DefaultClientCL,
+	})
+	t.Cleanup(func() {
+		domain.SetAntigravityClientIdentity(domain.DefaultAntigravityClientIdentity())
+	})
+	wPass := newG3ResponseWriter()
+	err = svc.HandleStreamGenerateContent(context.Background(), &AntigravityStreamRequest{
+		APIKey:           &APIKey{ID: 7, Quota: 10, GroupID: &gid, Group: &Group{ID: gid, Platform: PlatformAntigravity, RateMultiplier: 1.5, Hydrated: true}},
+		User:             &User{ID: 9},
+		GroupID:          gid,
+		RawBody:          []byte(`{"model":"gemini-2.5-pro"}`),
+		DecodedBodyBytes: 26,
+		ContentEncoding:  "identity",
+		ContentType:      "application/json",
+		UserAgent:        "custom-agy/1.0",
+		AccountTrack:     "trk-1",
+		RequestedModel:   "gemini-2.5-pro",
+		SessionKey:       "sess-1",
+		RequestID:        "client:req-123-pass",
+		PayloadHash:      ComputePayloadHash([]byte(`{"model":"gemini-2.5-pro"}`)),
+		RequestDeadline:  time.Now().UTC().Add(time.Minute),
+		Writer:           wPass,
+	})
+	require.NoError(t, err)
 	require.Equal(t, "custom-agy/1.0", capturedHdr.Get("User-Agent"))
 	require.Equal(t, "trk-1", capturedHdr.Get("X-Aicode-Account-Track"))
 
@@ -1399,12 +1430,12 @@ func TestAntigravityGatewayStreamPassthroughDrainAndBilling(t *testing.T) {
 	// 20 cache_read * 0.5e-6 = 0.000010
 	// TotalCost = 0.000320, RateMultiplier = 1.5 => ActualCost = 0.000480
 	expectedPayloadHash := ComputePayloadHash([]byte(`{"model":"gemini-2.5-pro"}`))
-	require.Len(t, billingRepo.commands, 1)
+	require.Len(t, billingRepo.commands, 2)
 	require.Equal(t, expectedPayloadHash, billingRepo.commands[0].RequestPayloadHash)
 	require.InDelta(t, 0.000480, billingRepo.commands[0].BalanceCost, 1e-10)
 	require.InDelta(t, 0.000480, billingRepo.commands[0].APIKeyQuotaCost, 1e-10)
 
-	require.Len(t, usageLogs.logs, 1)
+	require.Len(t, usageLogs.logs, 2)
 	ul := usageLogs.logs[0]
 	require.Equal(t, "client:req-123", ul.RequestID)
 	require.Equal(t, 80, ul.InputTokens)     // 100 - 20
