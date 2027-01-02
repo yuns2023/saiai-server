@@ -100,32 +100,150 @@ function showPlatformPrefix(k: ApiKey): boolean {
   return distinctKeyPlatforms.value.length >= 2 || availablePlatformCount.value >= 2 || p !== 'anthropic'
 }
 
+const FILTER_FETCH_PAGE_SIZE = 100
 const platformFilter = ref<'all' | SupportedPlatform>('all')
 const searchQuery = ref('')
 const hideInactive = ref(false)
-watch(distinctKeyPlatforms, (list) => {
-  if (platformFilter.value !== 'all' && !list.includes(platformFilter.value)) {
+const filterPage = ref(1)
+const allKeysForFilter = ref<ApiKey[] | null>(null)
+const filterLoading = ref(false)
+const filterFailed = ref(false)
+let filterFetchSeq = 0
+
+function invalidateFilterCache(): void {
+  filterFetchSeq++
+  allKeysForFilter.value = null
+  filterLoading.value = false
+  filterFailed.value = false
+}
+
+const hasActiveFilters = computed(() => platformFilter.value !== 'all' || searchQuery.value.length > 0 || hideInactive.value)
+
+/**
+ * Platform options for the filter bar: when full-list cache is loaded, derive from all keys; when multiple
+ * pages exist and the cache is not loaded yet, union current-page platforms with offered group platforms so
+ * keys on later pages remain reachable.
+ */
+const filterPlatformOptions = computed<SupportedPlatform[]>(() => {
+  if (allKeysForFilter.value !== null) {
+    return PLATFORM_ORDER.filter((p) => allKeysForFilter.value!.some((k) => keyPlatform(k) === p))
+  }
+  if (pages.value > 1) {
+    return PLATFORM_ORDER.filter(
+      (p) => keys.value.some((k) => keyPlatform(k) === p) || groups.value.some((g) => g.platform === p)
+    )
+  }
+  return distinctKeyPlatforms.value
+})
+
+watch(filterPlatformOptions, (list) => {
+  if (!filterLoading.value && platformFilter.value !== 'all' && !list.includes(platformFilter.value)) {
     platformFilter.value = 'all'
   }
 })
+
 const showFilters = computed(
-  () => !loading.value && !failed.value && !listEmpty.value && (distinctKeyPlatforms.value.length >= 2 || keys.value.length > 5 || total.value > 5)
+  () =>
+    !loading.value &&
+    !failed.value &&
+    !listEmpty.value &&
+    (hasActiveFilters.value || filterPlatformOptions.value.length >= 2 || keys.value.length > 5 || total.value > 5)
 )
-const hasActiveFilters = computed(() => platformFilter.value !== 'all' || searchQuery.value.length > 0 || hideInactive.value)
+
+const filterSourceKeys = computed(() => (hasActiveFilters.value && allKeysForFilter.value !== null ? allKeysForFilter.value : keys.value))
+
 const filteredKeys = computed(() => {
-  if (!hasActiveFilters.value) return keys.value
+  const source = filterSourceKeys.value
+  if (!hasActiveFilters.value) return source
   const q = searchQuery.value.toLowerCase()
-  return keys.value.filter((k) => {
+  return source.filter((k) => {
+    // Keep the row currently being edited mounted so filter changes or expiry ticks never discard unsaved edits.
+    if (editing.value === k.id) return true
     if (platformFilter.value !== 'all' && keyPlatform(k) !== platformFilter.value) return false
     if (hideInactive.value && (k.status === 'inactive' || keyExpired(k))) return false
     if (q && !(k.name ?? '').toLowerCase().includes(q)) return false
     return true
   })
 })
+
+const usingClientFilterPaging = computed(() => hasActiveFilters.value && (pages.value <= 1 || allKeysForFilter.value !== null))
+const displayTotal = computed(() => (usingClientFilterPaging.value ? filteredKeys.value.length : total.value))
+const displayPages = computed(() => (usingClientFilterPaging.value ? Math.max(1, Math.ceil(filteredKeys.value.length / PAGE_SIZE)) : pages.value))
+const displayPage = computed(() => (usingClientFilterPaging.value ? Math.min(filterPage.value, displayPages.value) : page.value))
+const displayKeys = computed(() => {
+  if (!usingClientFilterPaging.value) return filteredKeys.value
+  const start = (displayPage.value - 1) * PAGE_SIZE
+  const slice = filteredKeys.value.slice(start, start + PAGE_SIZE)
+  if (editing.value != null && !slice.some((k) => k.id === editing.value)) {
+    const edited = filteredKeys.value.find((k) => k.id === editing.value)
+    if (edited) return [edited, ...slice]
+  }
+  return slice
+})
+
+watch([platformFilter, searchQuery, hideInactive], () => {
+  filterPage.value = 1
+})
+
+async function loadAllKeysForFilter(): Promise<void> {
+  const seq = ++filterFetchSeq
+  filterLoading.value = true
+  filterFailed.value = false
+  try {
+    const collected: ApiKey[] = []
+    const seen = new Set<number>()
+    let p = 1
+    let totalPages = 1
+    do {
+      const res = await keysApi.list(p, FILTER_FETCH_PAGE_SIZE)
+      if (seq !== filterFetchSeq || disposed) return
+      nowMs.value = serverNow()
+      for (const item of res.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        const w = localWrites.get(item.id)
+        if (w && w.seq >= listSeq) {
+          if (w.key) collected.push(w.key)
+        } else {
+          collected.push(item)
+        }
+      }
+      totalPages = res.pages || 1
+      if (!res.items.length) break
+      p++
+    } while (p <= totalPages)
+    if (seq !== filterFetchSeq || disposed) return
+    allKeysForFilter.value = collected
+    for (const k of collected) maxSeenId = Math.max(maxSeenId, k.id)
+    scheduleExpiryCheck()
+  } catch {
+    if (seq !== filterFetchSeq || disposed) return
+    filterFailed.value = true
+  } finally {
+    if (seq === filterFetchSeq) filterLoading.value = false
+  }
+}
+
+watch(
+  [hasActiveFilters, pages],
+  ([active, pageCount]) => {
+    if (!active) {
+      if (filterLoading.value) filterFetchSeq++
+      filterLoading.value = false
+      filterFailed.value = false
+      return
+    }
+    if (pageCount > 1 && allKeysForFilter.value === null && !filterLoading.value && !filterFailed.value) {
+      void loadAllKeysForFilter()
+    }
+  }
+)
+
 function resetFilters(): void {
   platformFilter.value = 'all'
   searchQuery.value = ''
   hideInactive.value = false
+  filterPage.value = 1
 }
 
 /** Group rate, or the hosting fee for hosted groups (the key's group may omit the flag; the group list has it). */
@@ -384,6 +502,12 @@ async function loadKeys(p = page.value): Promise<void> {
   pages.value = list.pages || 1
   total.value = list.total || 0
   for (const k of keys.value) maxSeenId = Math.max(maxSeenId, k.id)
+  invalidateFilterCache()
+  if (total.value === 0 && keys.value.length === 0 && hasActiveFilters.value) {
+    resetFilters()
+  } else if (hasActiveFilters.value && pages.value > 1) {
+    void loadAllKeysForFilter()
+  }
   settlePendingCreate()
   keepRevealed()
   scheduleExpiryCheck()
@@ -418,7 +542,7 @@ function scheduleExpiryCheck(): void {
   expiryTimer = undefined
   if (disposed) return
   let soonest = Infinity
-  for (const k of keys.value) {
+  for (const k of allKeysForFilter.value ?? keys.value) {
     const at = k.expires_at ? Date.parse(k.expires_at) : NaN
     if (Number.isNaN(at) || keyExpired(k)) continue
     soonest = Math.min(soonest, at)
@@ -488,7 +612,7 @@ async function refreshPending(): Promise<void> {
 
 /** A shown full key stays shown only while its row is on the page (another page or a deleted key forgets it). */
 function keepRevealed(): void {
-  const listed = new Set(keys.value.map((k) => k.id))
+  const listed = new Set((allKeysForFilter.value ?? keys.value).map((k) => k.id))
   if ([...revealed.value].some((id) => !listed.has(id))) revealed.value = new Set([...revealed.value].filter((id) => listed.has(id)))
 }
 
@@ -512,6 +636,10 @@ onMounted(load)
 async function goPage(p: number): Promise<void> {
   editing.value = null
   connecting.value = null
+  if (usingClientFilterPaging.value) {
+    filterPage.value = p
+    return
+  }
   try {
     await loadKeys(p)
   } catch (e) {
@@ -558,6 +686,8 @@ async function create(v: KeyFormValue): Promise<void> {
       if (plansRead && round === loadRound) failed.value = false
     }
     if (!keys.value.some((k) => k.id === key.id)) keys.value = [key, ...keys.value]
+    invalidateFilterCache()
+    if (hasActiveFilters.value) resetFilters()
     scheduleExpiryCheck()
     creating.value = false
     justCreated.value = key.id
@@ -609,6 +739,8 @@ async function save(k: ApiKey, v: KeyFormValue): Promise<void> {
     const updated = await keysApi.update(k.id, req)
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
+    invalidateFilterCache()
+    if (hasActiveFilters.value && pages.value > 1) void loadAllKeysForFilter()
     if (sameForm()) editing.value = null
     app.notify('ok', t('common.saved'))
   } catch (e) {
@@ -631,6 +763,8 @@ async function toggle(k: ApiKey): Promise<void> {
     const updated = await keysApi.update(k.id, { status, ip_whitelist: k.ip_whitelist ?? [], ip_blacklist: k.ip_blacklist ?? [] })
     noteWrite(k.id, updated)
     keys.value = keys.value.map((x) => (x.id === k.id ? updated : x))
+    invalidateFilterCache()
+    if (hasActiveFilters.value && pages.value > 1) void loadAllKeysForFilter()
   } catch (e) {
     // A key on an ask tier whose 最高价 is below the tier minimum is refused even for a status change.
     app.notify('error', saveError(e, t('common.saveFailed')))
@@ -649,6 +783,7 @@ async function confirmDelete(): Promise<void> {
     await keysApi.remove(k.id)
     noteWrite(k.id, null)
     keys.value = keys.value.filter((x) => x.id !== k.id)
+    invalidateFilterCache()
     keepRevealed()
     await loadKeys(keys.value.length || page.value === 1 ? page.value : page.value - 1).catch(() => undefined)
     toDelete.value = null
@@ -772,7 +907,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
       <template v-else>
         <div v-if="showFilters" class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2" data-testid="keys-filters">
           <div
-            v-if="distinctKeyPlatforms.length >= 2"
+            v-if="filterPlatformOptions.length >= 2"
             role="group"
             :aria-label="t('keys.filterPlatform')"
             class="inline-flex flex-wrap rounded border border-field-line p-0.5"
@@ -789,7 +924,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
               {{ t('keys.filterAll') }}
             </button>
             <button
-              v-for="p in distinctKeyPlatforms"
+              v-for="p in filterPlatformOptions"
               :key="p"
               type="button"
               class="touch-target h-7 rounded-[3px] px-2.5 text-xs transition-colors duration-150"
@@ -813,15 +948,20 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
             <input v-model="hideInactive" type="checkbox" data-testid="keys-filter-hide-inactive" />
             <span>{{ t('keys.filterHideInactive') }}</span>
           </label>
+          <span v-if="filterLoading" class="text-xs text-ink-3" role="status" data-testid="keys-filter-loading">{{ t('keys.filterLoading') }}</span>
+          <span v-else-if="filterFailed" class="text-xs text-seal" role="alert" data-testid="keys-filter-failed">
+            {{ t('keys.filterLoadFailed') }}
+            <button type="button" class="btn btn-quiet btn-sm" data-testid="keys-filter-retry" @click="loadAllKeysForFilter">{{ t('common.retry') }}</button>
+          </span>
         </div>
 
-        <div v-if="!filteredKeys.length" class="border-y border-rule py-8 text-center text-sm text-ink-2" data-testid="keys-filter-empty">
+        <div v-if="hasActiveFilters && !filterLoading && !filteredKeys.length" class="border-y border-rule py-8 text-center text-sm text-ink-2" data-testid="keys-filter-empty">
           <span>{{ t('keys.filterEmpty') }}</span>
           <button type="button" class="btn btn-quiet btn-sm ml-1" data-testid="keys-filter-reset" @click="resetFilters">{{ t('keys.filterReset') }}</button>
         </div>
 
-        <ul v-else class="border-t border-rule-strong">
-          <li v-for="k in filteredKeys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
+        <ul v-else-if="displayKeys.length" class="border-t border-rule-strong">
+          <li v-for="k in displayKeys" :key="k.id" class="border-b border-rule" :class="justCreated === k.id && 'bg-blue-wash/50'">
             <div class="grid grid-cols-1 gap-x-6 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_minmax(11rem,auto)_auto] md:items-center">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
@@ -911,7 +1051,7 @@ function openRow(kind: 'edit' | 'connect', id: number): void {
           </li>
         </ul>
       </template>
-      <Pager v-if="!loading && total > 0" :page="page" :pages="pages" :total="total" @go="goPage" />
+      <Pager v-if="!loading && displayTotal > 0" :page="displayPage" :pages="displayPages" :total="displayTotal" @go="goPage" />
     </div>
 
     <ConfirmDialog

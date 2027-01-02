@@ -334,6 +334,8 @@ export default {
     filterHideInactive: '隐藏已停用/过期',
     filterEmpty: '没有匹配的 Key。',
     filterReset: '清除筛选',
+    filterLoading: '正在加载全部 Key…',
+    filterLoadFailed: '全部 Key 加载失败，当前仅筛选本页。',
     planFixed: '固定价：标准价的 {rate} 倍',
     modelRate: '{name} 按 {rate} 倍计',
     modelRateExample: '（例：{from} → {to}）',

@@ -1,16 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '@/i18n'
 import type { OwnedAccount } from '@/api'
 import type { ApiKey, Group } from '@/types'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), available: vi.fn(), rates: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), available: vi.fn(), rates: vi.fn(), create: vi.fn(), remove: vi.fn() }))
 vi.mock('@/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api')>()
   return {
     ...actual,
-    keysApi: { list: api.list, create: vi.fn(), update: vi.fn(), remove: vi.fn() },
+    keysApi: { list: api.list, create: api.create, update: vi.fn(), remove: api.remove },
     groupsApi: { available: api.available, rates: api.rates }
   }
 })
@@ -205,5 +206,170 @@ describe('KeysView multi-platform badges and ConnectPanel platform prop', () => 
     expect(w.findAll('li')).toHaveLength(6)
     await w.get('[data-testid=keys-filter-hide-inactive]').setValue(true)
     expect(w.findAll('li')).toHaveLength(4)
+  })
+})
+
+describe('KeysView filter bar regressions', () => {
+  const DialogStub = defineComponent({
+    props: { open: Boolean },
+    emits: ['confirm', 'cancel'],
+    setup(p, { emit }) {
+      return () => (p.open ? h('button', { 'data-testid': 'confirm-yes', onClick: () => emit('confirm') }, 'yes') : null)
+    }
+  })
+  const ConnectStub = defineComponent({
+    props: { apiKeyId: Number },
+    setup(p) {
+      return () => h('div', { id: `key-next-${p.apiKeyId}`, tabindex: -1, 'data-testid': `connect-stub-${p.apiKeyId}` })
+    }
+  })
+  const PagerStub = defineComponent({
+    props: { page: Number, pages: Number, total: Number },
+    emits: ['go'],
+    setup(p) {
+      return () => h('div', { 'data-testid': 'pager-stub', 'data-page': String(p.page), 'data-pages': String(p.pages), 'data-total': String(p.total) })
+    }
+  })
+
+  it('0 keys opening the create form does not show the empty-filter notice', async () => {
+    api.list.mockReset().mockResolvedValue({ items: [], page: 1, pages: 1, total: 0 })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } } })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text().includes('新建 Key'))!.trigger('click')
+    expect(w.find('form').exists()).toBe(true)
+    expect(w.find('[data-testid=keys-filter-empty]').exists()).toBe(false)
+    expect(w.find('[data-testid=keys-filters]').exists()).toBe(false)
+  })
+
+  it('deleting a key down to <=5 single-platform keys keeps the active filter bar visible so filters can be cleared', async () => {
+    const items = [1, 2, 3, 4, 5, 6].map((id) => key(id, normal))
+    api.list.mockReset().mockResolvedValueOnce({ items, page: 1, pages: 1, total: 6 })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    api.remove.mockReset().mockResolvedValue(undefined)
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, {
+      attachTo: document.body,
+      global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub, ConfirmDialog: DialogStub } }
+    })
+    await flushPromises()
+
+    await w.get('[data-testid=keys-filter-search]').setValue('k1')
+    expect(w.findAll('li')).toHaveLength(1)
+
+    // Delete k1 so 5 keys remain (k2..k6), none matching "k1".
+    api.list.mockResolvedValueOnce({ items: items.slice(1), page: 1, pages: 1, total: 5 })
+    await w.get('[data-testid=key-more-1]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=key-delete]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=confirm-yes]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid=keys-filters]').exists()).toBe(true)
+    expect(w.find('[data-testid=keys-filter-empty]').exists()).toBe(true)
+    await w.get('[data-testid=keys-filter-reset]').trigger('click')
+    expect(w.findAll('li')).toHaveLength(5)
+  })
+
+  it('creating a key while filtered resets filters so the new key is visible, ConnectPanel opens, and focus lands on it', async () => {
+    const codex = { id: 4, name: 'Codex Std', platform: 'openai', rate_multiplier: 1 } as Group
+    const items = [key(1, normal), key(2, codex)]
+    const created = { ...key(99, normal), name: 'BrandNew' } as ApiKey
+    api.list.mockReset().mockResolvedValueOnce({ items, page: 1, pages: 1, total: 2 })
+    api.available.mockReset().mockResolvedValue([normal, codex])
+    api.rates.mockReset().mockResolvedValue({})
+    api.create.mockReset().mockResolvedValueOnce(created)
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, {
+      attachTo: document.body,
+      global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } }
+    })
+    await flushPromises()
+
+    // Filter to Codex only, then create a Claude key that would not match the filter.
+    await w.get('[data-testid=keys-filter-platform-openai]').trigger('click')
+    expect(w.findAll('li')).toHaveLength(1)
+
+    api.list.mockResolvedValueOnce({ items: [created, ...items], page: 1, pages: 1, total: 3 })
+    await w.findAll('button').find((b) => b.text().includes('新建 Key'))!.trigger('click')
+    await w.get('form [data-testid=key-name]').setValue('BrandNew')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(w.findAll('li')).toHaveLength(3)
+    expect(w.find('[data-testid=connect-stub-99]').exists()).toBe(true)
+    expect(document.activeElement).toBe(w.get('[data-testid=connect-stub-99]').element)
+  })
+
+  it('filtering out a key currently being edited keeps its edit form mounted with unsaved draft intact', async () => {
+    const items = [
+      { ...key(1, normal), name: 'alpha', status: 'inactive' } as ApiKey,
+      { ...key(2, normal), name: 'beta', status: 'active' } as ApiKey,
+      key(3, normal),
+      key(4, normal),
+      key(5, normal),
+      key(6, normal)
+    ]
+    api.list.mockReset().mockResolvedValue({ items, page: 1, pages: 1, total: 6 })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } } })
+    await flushPromises()
+
+    await w.findAll('button').filter((b) => b.text() === '编辑')[0].trigger('click')
+    await w.get('form [data-testid=key-name]').setValue('unsaved-draft')
+
+    // Neither search mismatch nor hide-inactive unmounts the open edit form.
+    await w.get('[data-testid=keys-filter-search]').setValue('beta')
+    await w.get('[data-testid=keys-filter-hide-inactive]').setValue(true)
+    expect(w.find('form').exists()).toBe(true)
+    expect((w.get('form [data-testid=key-name]').element as HTMLInputElement).value).toBe('unsaved-draft')
+  })
+
+  it('multi-page (>20 keys): searching fetches all pages, finds a page-2 key, and updates Pager total/pages', async () => {
+    const all25 = Array.from({ length: 25 }, (_, i) => ({
+      ...key(i + 1, normal),
+      name: i === 23 ? 'NeedleOnPage2' : `item-${i + 1}`
+    })) as ApiKey[]
+
+    api.list.mockReset().mockImplementation(async (p: number, size: number) => {
+      const start = (p - 1) * size
+      return {
+        items: all25.slice(start, start + size),
+        page: p,
+        pages: Math.ceil(all25.length / size),
+        total: all25.length
+      }
+    })
+    api.available.mockReset().mockResolvedValue([normal])
+    api.rates.mockReset().mockResolvedValue({})
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(KeysView, { global: { plugins: [i18n], stubs: { RouterLink: true, Pager: PagerStub, ConnectPanel: ConnectStub } } })
+    await flushPromises()
+
+    // Unfiltered: page 1 with 20 items and total 25.
+    expect(api.list).toHaveBeenCalledWith(1, 20)
+    expect(w.findAll('li')).toHaveLength(20)
+    expect(w.get('[data-testid=pager-stub]').attributes('data-total')).toBe('25')
+    expect(w.get('[data-testid=pager-stub]').attributes('data-pages')).toBe('2')
+
+    // Filtering triggers full fetch (pageSize 100), matches page-2 key, and updates pager totals.
+    await w.get('[data-testid=keys-filter-search]').setValue('NeedleOnPage2')
+    await flushPromises()
+    expect(api.list).toHaveBeenCalledWith(1, 100)
+    expect(w.findAll('li')).toHaveLength(1)
+    expect(w.get('li').text()).toContain('NeedleOnPage2')
+    expect(w.get('[data-testid=pager-stub]').attributes('data-total')).toBe('1')
+    expect(w.get('[data-testid=pager-stub]').attributes('data-pages')).toBe('1')
   })
 })

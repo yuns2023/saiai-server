@@ -336,6 +336,8 @@ const en: typeof zh = {
     filterHideInactive: 'Hide disabled/expired',
     filterEmpty: 'No matching keys.',
     filterReset: 'Clear filters',
+    filterLoading: 'Loading all keys…',
+    filterLoadFailed: 'Could not load all keys; filtering this page only.',
     planFixed: 'Fixed price: {rate}× the standard price',
     modelRate: '{name} models count ×{rate}',
     modelRateExample: ' (e.g. {from} → {to})',
