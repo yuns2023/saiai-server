@@ -302,6 +302,12 @@ export function errorNextAskChangeAt(err: unknown): string | null {
   return typeof at === 'string' && at && !Number.isNaN(Date.parse(at)) ? at : null
 }
 
+/** metadata.next_plan_change_at of MARKET_PLAN_CHANGE_COOLDOWN, when it is a readable time. */
+export function errorNextPlanChangeAt(err: unknown): string | null {
+  const at = ((err ?? {}) as ErrLike).metadata?.next_plan_change_at
+  return typeof at === 'string' && at && !Number.isNaN(Date.parse(at)) ? at : null
+}
+
 /** The valid range a MARKET_ASK_INVALID refusal names (metadata min / max / step), when readable. */
 export function errorAskRange(err: unknown): AskRange | null {
   const m = ((err ?? {}) as ErrLike).metadata
@@ -332,6 +338,11 @@ export const MARKET_ERROR_CODES = [
   'MARKET_ASK_INVALID',
   'MARKET_ASK_CHANGE_TOO_SOON',
   'MARKET_FREE_PRICING_DISABLED',
+  'MARKET_PLAN_LOCKED',
+  'MARKET_PLAN_CHANGE_REQUIRES_UNLISTED',
+  'MARKET_PLAN_CHANGE_COOLDOWN',
+  'MARKET_PLAN_UNKNOWN',
+  'SELF_ONBOARD_INVALID_INPUT',
   'HOSTED_ACCOUNT_NOT_FOUND',
   'MARKET_EARNING_INVALID_AMOUNT',
   'MARKET_EARNING_INVALID_REQUEST_ID',
@@ -376,6 +387,11 @@ function errorCode(err: unknown): string {
 /** A switch refused by the cooldown (429 MARKET_SWITCH_COOLDOWN; a bare 429 from elsewhere is not one). */
 export function isCooldownError(err: unknown): boolean {
   return errorCode(err) === 'MARKET_SWITCH_COOLDOWN'
+}
+
+/** A plan change refused by its 24h anti-arbitrage cooldown (429 MARKET_PLAN_CHANGE_COOLDOWN). */
+export function isPlanChangeCooldownError(err: unknown): boolean {
+  return errorCode(err) === 'MARKET_PLAN_CHANGE_COOLDOWN'
 }
 
 /** 429 MARKET_ASK_CHANGE_TOO_SOON: the sell price was changed too recently (not a 共享 / 自用 cooldown). */

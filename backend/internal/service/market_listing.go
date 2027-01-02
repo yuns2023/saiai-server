@@ -43,12 +43,13 @@ const (
 	MarketListingActorOwner  = "owner"
 	MarketListingActorSystem = "system"
 
-	MarketListingActionAdminConfigure = "admin_configure"
-	MarketListingActionAdminRevoke    = "admin_revoke"
-	MarketListingActionOwnerList      = "owner_list"
-	MarketListingActionOwnerSwitch    = "owner_switch"
-	MarketListingActionOwnerUnlist    = "owner_unlist"
-	MarketListingActionOwnerCleared   = "owner_cleared"
+	MarketListingActionAdminConfigure  = "admin_configure"
+	MarketListingActionAdminRevoke     = "admin_revoke"
+	MarketListingActionOwnerList       = "owner_list"
+	MarketListingActionOwnerSwitch     = "owner_switch"
+	MarketListingActionOwnerUnlist     = "owner_unlist"
+	MarketListingActionOwnerPlanChange = "owner_plan_change"
+	MarketListingActionOwnerCleared    = "owner_cleared"
 	// MarketListingActionOwnerPaused is history only: since migration 138 a
 	// pause keeps the listing (the paused account serves nobody).
 	MarketListingActionOwnerPaused = "owner_paused"
@@ -67,6 +68,9 @@ const (
 	// bound market_mode_switch_cooldown_hours (0 = no cooldown).
 	DefaultMarketModeSwitchCooldownHours = 24
 	MaxMarketModeSwitchCooldownHours     = 168
+	// DefaultMarketPlanChangeCooldownHours limits how often an owner may change
+	// an account's plan in self-use (anti-arbitrage guardrail).
+	DefaultMarketPlanChangeCooldownHours = 24
 )
 
 // MarketOwnerSwitchActions are the effective owner-initiated switches the
@@ -136,8 +140,10 @@ var (
 	ErrMarketAdminMembershipConflict = infraerrors.Conflict("MARKET_ADMIN_MEMBERSHIP_CONFLICT", "the account is already an admin member of this tier")
 	// ErrMarketMembershipConflict: an admin binding would replace a market
 	// listing of the same (account, group) pair; revoke the listing first.
-	ErrMarketMembershipConflict = infraerrors.Conflict("MARKET_MEMBERSHIP_CONFLICT", "the account is listed in this group by its owner; revoke the market listing first")
-	ErrMarketListingRevoked     = infraerrors.Conflict("MARKET_LISTING_REVOKED", "sharing was revoked by an administrator")
+	ErrMarketMembershipConflict         = infraerrors.Conflict("MARKET_MEMBERSHIP_CONFLICT", "the account is listed in this group by its owner; revoke the market listing first")
+	ErrMarketListingRevoked             = infraerrors.Conflict("MARKET_LISTING_REVOKED", "sharing was revoked by an administrator")
+	ErrMarketPlanLocked                 = infraerrors.Forbidden("MARKET_PLAN_LOCKED", "the account plan is locked by an administrator")
+	ErrMarketPlanChangeRequiresUnlisted = infraerrors.Conflict("MARKET_PLAN_CHANGE_REQUIRES_UNLISTED", "switch the account back to self-use before changing its plan")
 
 	ErrMarketTierInvalid      = infraerrors.BadRequest("INVALID_MARKET_TIER", "Market tiers must be standard (balance) anthropic, openai, antigravity, or grok groups without hosted usage and with a rate multiplier > 0")
 	ErrMarketTierFallback     = infraerrors.BadRequest("MARKET_TIER_FALLBACK", "Fallback chains may not enter or leave a market tier")
@@ -165,6 +171,21 @@ func NewMarketSwitchCooldownError(nextSwitchAt time.Time, retryAfterSeconds int6
 	return infraerrors.TooManyRequests("MARKET_SWITCH_COOLDOWN", "the sharing mode can be switched again at "+at).
 		WithMetadata(map[string]string{
 			"next_switch_at":      at,
+			"retry_after_seconds": strconv.FormatInt(retryAfterSeconds, 10),
+		})
+}
+
+// NewMarketPlanChangeCooldownError is the 429 of an owner plan change inside
+// its anti-arbitrage cooldown: metadata next_plan_change_at (RFC3339, database
+// time) and retry_after_seconds (copied into Retry-After by the handler).
+func NewMarketPlanChangeCooldownError(nextPlanChangeAt time.Time, retryAfterSeconds int64) error {
+	if retryAfterSeconds < 1 {
+		retryAfterSeconds = 1
+	}
+	at := ceilToSecond(nextPlanChangeAt).Format(time.RFC3339)
+	return infraerrors.TooManyRequests("MARKET_PLAN_CHANGE_COOLDOWN", "the account plan can be changed again at "+at).
+		WithMetadata(map[string]string{
+			"next_plan_change_at": at,
 			"retry_after_seconds": strconv.FormatInt(retryAfterSeconds, 10),
 		})
 }
@@ -215,14 +236,34 @@ type MarketTierOption struct {
 	AskStep *string `json:"ask_step"`
 }
 
-// MarketAdminConfigureParams is the admin PUT (set or change the plan),
-// applied under the account row lock.
+// MarketAdminConfigureParams is the admin PUT (set or change the plan, and
+// optionally lock/unlock owner self-service plan changes), applied under the
+// account row lock.
 type MarketAdminConfigureParams struct {
 	AccountID   int64
 	AdminUserID int64
 	Plan        string
+	// PlanLocked: nil leaves accounts.extra.market_plan_locked untouched;
+	// non-nil sets or clears it atomically in the same transaction.
+	PlanLocked *bool
 	// Validate runs on the locked account.
 	Validate func(account *Account) error
+}
+
+// OwnerPlanKindOption is one selectable subscription plan kind returned to the
+// account owner for self-service plan changes.
+type OwnerPlanKindOption struct {
+	Kind       string `json:"kind"`
+	MarketPlan string `json:"market_plan"`
+}
+
+// MarketOwnerPlanChangeParams is the owner PUT /hosted/owned-accounts/:id/market/plan,
+// applied under the account row lock.
+type MarketOwnerPlanChangeParams struct {
+	OwnerUserID   int64
+	AccountID     int64
+	PlanKind      string
+	CooldownHours int
 }
 
 // MarketOwnerSetParams is the owner PUT, applied under the account row lock.
@@ -266,6 +307,10 @@ type MarketListingRepository interface {
 	// plan (Available = also active), plus extraGroupID when it is a live
 	// tier (the selected tier after a re-plan or deactivation).
 	ListPlanTierOptions(ctx context.Context, plan, platform string, extraGroupID *int64) ([]MarketTierOption, error)
+	// ListActiveMarketPlans returns distinct market_plan slugs that have at
+	// least one live, active market tier on platform (restricted to ask tiers
+	// when askOnly is true).
+	ListActiveMarketPlans(ctx context.Context, platform string, askOnly bool) ([]string, error)
 	// HasAdminMembership reports an admin account_groups row for the pair.
 	HasAdminMembership(ctx context.Context, accountID, groupID int64) (bool, error)
 	// ListAdminMemberGroupIDs: which of groupIDs the account is an admin
@@ -274,6 +319,9 @@ type MarketListingRepository interface {
 	// NextOwnerSwitchAt: when the owner may switch again (database time),
 	// nil when allowed now (no owner switch, cooldown 0 or elapsed).
 	NextOwnerSwitchAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error)
+	// NextOwnerPlanChangeAt: when the owner may change the account's plan
+	// again (database time), nil when allowed now.
+	NextOwnerPlanChangeAt(ctx context.Context, accountID int64, cooldownHours int) (*time.Time, error)
 	// NextAskChangeAt: when the listing's ask may change again (database
 	// time; interval from the event that set the current ask), nil = now.
 	NextAskChangeAt(ctx context.Context, accountID int64, intervalMinutes int) (*time.Time, error)
@@ -287,6 +335,23 @@ type MarketListingRepository interface {
 	// OwnerSet checks market_enabled inside the transaction when listing,
 	// and the switch cooldown (except a take-back while the market is off).
 	OwnerSet(ctx context.Context, p MarketOwnerSetParams) (*MarketListing, error)
+	// OwnerChangePlan updates the account's plan_kind label and listing.plan
+	// atomically while unlisted, unlocked, and outside cooldown.
+	OwnerChangePlan(ctx context.Context, p MarketOwnerPlanChangeParams) (*MarketListing, error)
+}
+
+// MarketPlanLockedExtraKey marks an account whose sharing plan is locked by an
+// administrator (accounts.extra, native bool; protected from stale account edits).
+const MarketPlanLockedExtraKey = "market_plan_locked"
+
+// IsMarketPlanLocked reports whether an administrator locked the account's
+// sharing plan against owner self-service changes.
+func (a *Account) IsMarketPlanLocked() bool {
+	if a == nil || a.Extra == nil {
+		return false
+	}
+	locked, ok := a.Extra[MarketPlanLockedExtraKey].(bool)
+	return ok && locked
 }
 
 // MarketPlatformRelayExtraKey marks an Anthropic API-key account as a

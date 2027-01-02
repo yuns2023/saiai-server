@@ -95,3 +95,35 @@ func (h *MarketListingHandler) Put(c *gin.Context) {
 	}
 	response.Success(c, view)
 }
+
+type ownerMarketPlanRequest struct {
+	PlanKind *string `json:"plan_kind"`
+}
+
+// PutPlan handles PUT /api/v1/hosted/owned-accounts/:id/market/plan with
+// {"plan_kind": "<plan_kind>"}: lets the current owner update an unlisted
+// account's declared plan kind and derived market plan (subject to admin lock
+// and a 24h anti-arbitrage cooldown; 429 MARKET_PLAN_CHANGE_COOLDOWN sets
+// Retry-After and metadata.next_plan_change_at).
+func (h *MarketListingHandler) PutPlan(c *gin.Context) {
+	userID, accountID, ok := h.ownerAndAccount(c)
+	if !ok {
+		return
+	}
+	var req ownerMarketPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.PlanKind == nil || *req.PlanKind == "" {
+		response.ErrorFrom(c, service.ErrSelfOnboardInvalidInput)
+		return
+	}
+	view, err := h.service.OwnerChangePlan(c.Request.Context(), userID, accountID, *req.PlanKind)
+	if err != nil {
+		if app := infraerrors.FromError(err); app != nil && app.Reason == "MARKET_PLAN_CHANGE_COOLDOWN" {
+			if seconds := app.Metadata["retry_after_seconds"]; seconds != "" {
+				c.Header("Retry-After", seconds)
+			}
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}

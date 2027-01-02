@@ -81,6 +81,7 @@ var editorRuntimeExtraKeys = map[string]struct{}{
 	"claude_oauth_carpool_last_maintenance_day":                 {},
 	"claude_oauth_single_device_admission_last_maintenance_day": {},
 	QuotaWindowRestartsExtraKey:                                 {},
+	MarketPlanLockedExtraKey:                                    {},
 }
 
 // All passive_usage_* keys are usage samples written by the gateway.

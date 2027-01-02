@@ -123,6 +123,7 @@ export default {
       planNoTier: 'no live tier',
       planRequired: 'Pick a plan.',
       planPreview: 'Applies after saving.',
+      planLockedLabel: 'Lock plan (prevent the owner from changing the plan on the hosted page)',
       kind: 'Owner-declared plan: {kind} (change it under Account plan in the account menu)',
       kindMismatch: 'The owner declared {kind}, which sells as {plan}; the plan chosen here differs.',
       regrantHint: 'Revoked: saving a plan enables sharing again; the owner still switches to shared themselves.',

@@ -66,6 +66,7 @@ var schedulerNeutralExtraKeys = map[string]struct{}{
 	"session_window_utilization":                {},
 	"claude_oauth_carpool_last_maintenance_day": {},
 	service.QuotaWindowRestartsExtraKey:         {},
+	service.MarketPlanLockedExtraKey:            {},
 }
 
 // NewAccountRepository 创建账户仓储实例。
@@ -510,21 +511,73 @@ func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]i
 	return result, nil
 }
 
+// preserveDBOwnedExtraKeys copies extra and replaces DB-owned admin flags
+// (currently market_plan_locked) with the locked row's stored value so a stale
+// whole-row Update never removes a newly set lock or restores an unlocked one.
+func preserveDBOwnedExtraKeys(ctx context.Context, q sqlQueryer, accountID int64, extra map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(extra)+1)
+	for k, v := range extra {
+		out[k] = v
+	}
+	var lockedRaw []byte
+	err := scanSingleRow(ctx, q,
+		"SELECT extra->'market_plan_locked' FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+		[]any{accountID}, &lockedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var locked bool
+	if len(lockedRaw) > 0 && json.Unmarshal(lockedRaw, &locked) == nil && locked {
+		out[service.MarketPlanLockedExtraKey] = true
+	} else {
+		delete(out, service.MarketPlanLockedExtraKey)
+	}
+	return out, nil
+}
+
 func (r *accountRepository) Update(ctx context.Context, account *service.Account) error {
 	if account == nil {
 		return nil
 	}
-	if err := guardAccountPlatformUpdate(ctx, r.client, account.ID, account.Platform, account.Type, account.Credentials); err != nil {
+
+	var (
+		client      = r.client
+		outboxExec  = r.sql
+		localTx     *dbent.Tx
+		commitLocal bool
+	)
+	if dbent.TxFromContext(ctx) == nil {
+		tx, err := r.client.Tx(ctx)
+		if err == nil {
+			localTx = tx
+			commitLocal = true
+			defer func() { _ = localTx.Rollback() }()
+			client = localTx.Client()
+			outboxExec = client
+		} else if !errors.Is(err, dbent.ErrTxStarted) {
+			return err
+		}
+	}
+
+	if err := guardAccountPlatformUpdate(ctx, client, account.ID, account.Platform, account.Type, account.Credentials); err != nil {
 		return err
 	}
 
-	builder := r.client.Account.UpdateOneID(account.ID).
+	mergedExtra, err := preserveDBOwnedExtraKeys(ctx, client, account.ID, normalizeJSONMap(account.Extra))
+	if err != nil {
+		return err
+	}
+
+	builder := client.Account.UpdateOneID(account.ID).
 		SetName(account.Name).
 		SetNillableNotes(account.Notes).
 		SetPlatform(account.Platform).
 		SetType(account.Type).
 		SetCredentials(normalizeJSONMap(account.Credentials)).
-		SetExtra(normalizeJSONMap(account.Extra)).
+		SetExtra(mergedExtra).
 		SetConcurrency(account.Concurrency).
 		SetPriority(account.Priority).
 		SetStatus(account.Status).
@@ -601,8 +654,13 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 	account.UpdatedAt = updated.UpdatedAt
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
+	if err := enqueueSchedulerOutbox(ctx, outboxExec, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, buildSchedulerGroupPayload(account.GroupIDs)); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account update failed: account=%d err=%v", account.ID, err)
+	}
+	if commitLocal {
+		if err := localTx.Commit(); err != nil {
+			return err
+		}
 	}
 	// 普通账号编辑（如 model_mapping / credentials）也需要立即刷新单账号快照，
 	// 否则网关在 outbox worker 延迟或异常时仍可能读到旧配置。

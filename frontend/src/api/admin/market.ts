@@ -55,11 +55,14 @@ export interface AdminMarketListingView {
   /** "" when the account type/config can be shared; else a reason code. */
   ineligible_reason: string
   market_enabled: boolean
+  /** Administrator locked the account's plan against owner self-service changes. */
+  plan_locked?: boolean
 }
 
-/** PUT body: the 套餐 slug (required). Creates the listing (自用) or changes its plan; re-grants a revoked one. */
+/** PUT body: the 套餐 slug (required), plus optional plan_locked toggle. Creates the listing (自用) or changes its plan; re-grants a revoked one. */
 export interface AdminMarketListingUpdate {
   plan: string
+  plan_locked?: boolean
 }
 
 export interface AdminOwnerEarningSummary {

@@ -50,6 +50,40 @@ func SupportsHostedPlanKindPlatform(platform string) bool {
 	}
 }
 
+// HostedPlanKindsForPlatform returns the ordered list of allowed owner-declared
+// plan kinds for platform (nil for unsupported platforms).
+func HostedPlanKindsForPlatform(platform string) []string {
+	switch platform {
+	case PlatformAnthropic:
+		return []string{
+			HostedPlanKindPro,
+			HostedPlanKindTeamStandard,
+			HostedPlanKindMax,
+			HostedPlanKindTeamPremium,
+			HostedPlanKindUltra,
+		}
+	case PlatformOpenAI:
+		return []string{
+			HostedPlanKindCodexPlus,
+			HostedPlanKindCodexPro,
+			HostedPlanKindCodexTeam,
+		}
+	case PlatformAntigravity:
+		return []string{
+			HostedPlanKindAgyStandard,
+			HostedPlanKindAgyPro,
+			HostedPlanKindAgyUltra,
+		}
+	case PlatformGrok:
+		return []string{
+			HostedPlanKindGrokPro,
+			HostedPlanKindGrokHeavy,
+		}
+	default:
+		return nil
+	}
+}
+
 // ValidHostedPlanKind reports whether kind is one of the five Claude kinds.
 func ValidHostedPlanKind(kind string) bool {
 	switch kind {

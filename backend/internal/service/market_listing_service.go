@@ -55,6 +55,9 @@ type AdminMarketListingView struct {
 	// IneligibleReason: why the account type/config cannot be listed ("" = ok).
 	IneligibleReason string `json:"ineligible_reason"`
 	MarketEnabled    bool   `json:"market_enabled"`
+	// PlanLocked: administrator locked the account's plan against owner
+	// self-service changes.
+	PlanLocked bool `json:"plan_locked"`
 }
 
 // OwnerMarketView is the body of GET/PUT /api/v1/hosted/owned-accounts/:id/market.
@@ -106,6 +109,21 @@ type OwnerMarketView struct {
 	// account or owner, and not a promise of dispatch order.
 	AskRank      *int64 `json:"ask_rank"`
 	AskRankTotal *int64 `json:"ask_rank_total"`
+	// PlanLocked: administrator locked the account's plan against owner
+	// self-service changes.
+	PlanLocked bool `json:"plan_locked"`
+	// PlanChangeCooldownHours: anti-arbitrage cooldown between owner plan changes.
+	PlanChangeCooldownHours int `json:"plan_change_cooldown_hours"`
+	// NextPlanChangeAt: when the owner may change the plan again (database time,
+	// rounded up to the second); null = allowed now.
+	NextPlanChangeAt *time.Time `json:"next_plan_change_at"`
+	// CanChangePlan: true when the owner may change the account's plan now
+	// (unlisted, unlocked, market open, platform visible, not withdrawing,
+	// outside cooldown, and at least one selectable plan kind exists).
+	CanChangePlan bool `json:"can_change_plan"`
+	// AvailablePlanKinds: plan kinds on this platform that currently have at
+	// least one active compatible market tier.
+	AvailablePlanKinds []OwnerPlanKindOption `json:"available_plan_kinds"`
 }
 
 // MarketAskRank is an ask rank and the candidate count of the tier;
@@ -149,6 +167,7 @@ func (s *MarketListingService) adminView(ctx context.Context, account *Account, 
 		AllowedTiers:     []MarketTierOption{},
 		IneligibleReason: MarketAccountIneligibleReason(account),
 		MarketEnabled:    cfg.Enabled,
+		PlanLocked:       account.IsMarketPlanLocked(),
 	}
 	if listing != nil {
 		tiers, err := s.planTierOptions(ctx, account, listing, false)
@@ -205,6 +224,12 @@ func (s *MarketListingService) planTierOptions(ctx context.Context, account *Acc
 // listing is re-granted. If the selected tier no longer matches the plan,
 // the account is unlisted like a deleted tier, in the same transaction.
 func (s *MarketListingService) AdminConfigure(ctx context.Context, adminUserID, accountID int64, plan string) (*AdminMarketListingView, error) {
+	return s.AdminConfigureWithLock(ctx, adminUserID, accountID, plan, nil)
+}
+
+// AdminConfigureWithLock is AdminConfigure with an optional plan-lock override
+// (nil keeps the existing lock state).
+func (s *MarketListingService) AdminConfigureWithLock(ctx context.Context, adminUserID, accountID int64, plan string, planLocked *bool) (*AdminMarketListingView, error) {
 	if !ValidMarketPlan(plan) {
 		return nil, ErrMarketPlanInvalid
 	}
@@ -212,6 +237,7 @@ func (s *MarketListingService) AdminConfigure(ctx context.Context, adminUserID, 
 		AccountID:   accountID,
 		AdminUserID: adminUserID,
 		Plan:        plan,
+		PlanLocked:  planLocked,
 		Validate: func(account *Account) error {
 			if account.OwnerUserID == nil {
 				return ErrMarketAccountNoOwner
@@ -332,6 +358,27 @@ func (s *MarketListingService) OwnerSetWithAsk(ctx context.Context, ownerUserID,
 	return s.OwnerGet(ctx, ownerUserID, accountID)
 }
 
+// OwnerChangePlan lets the current owner change an unlisted account's declared
+// plan kind and derived market plan (subject to platform scope, admin lock, and
+// a 24h anti-arbitrage cooldown).
+func (s *MarketListingService) OwnerChangePlan(ctx context.Context, ownerUserID, accountID int64, planKind string) (*OwnerMarketView, error) {
+	if ownerUserID <= 0 || accountID <= 0 {
+		return nil, ErrHostedOwnedAccountNotFound
+	}
+	if !ValidAnyHostedPlanKind(planKind) {
+		return nil, ErrSelfOnboardInvalidInput
+	}
+	if _, err := s.repo.OwnerChangePlan(ctx, MarketOwnerPlanChangeParams{
+		OwnerUserID:   ownerUserID,
+		AccountID:     accountID,
+		PlanKind:      planKind,
+		CooldownHours: DefaultMarketPlanChangeCooldownHours,
+	}); err != nil {
+		return nil, err
+	}
+	return s.OwnerGet(ctx, ownerUserID, accountID)
+}
+
 func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64, account *Account) (*OwnerMarketView, error) {
 	cfg, err := s.settings(ctx)
 	if err != nil {
@@ -350,16 +397,19 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		windows = []HostedQuotaWindow{}
 	}
 	view := &OwnerMarketView{
-		AccountID:          account.ID,
-		MarketEnabled:      cfg.Enabled,
-		Status:             MarketListingStatusNotConfigured,
-		Mode:               MarketModeSelfUse,
-		AllowedTiers:       []MarketTierOption{},
-		CooldownHours:      cfg.ModeSwitchCooldownHours,
-		UpstreamWindows:    windows,
-		UnavailableReasons: []string{},
-		FreePricingEnabled: cfg.FreePricingEnabled,
-		OwnerShareRate:     decimal.NewFromInt(1).Sub(cfg.PlatformCutRate).StringFixed(4),
+		AccountID:               account.ID,
+		MarketEnabled:           cfg.Enabled,
+		Status:                  MarketListingStatusNotConfigured,
+		Mode:                    MarketModeSelfUse,
+		AllowedTiers:            []MarketTierOption{},
+		CooldownHours:           cfg.ModeSwitchCooldownHours,
+		UpstreamWindows:         windows,
+		UnavailableReasons:      []string{},
+		FreePricingEnabled:      cfg.FreePricingEnabled,
+		OwnerShareRate:          decimal.NewFromInt(1).Sub(cfg.PlatformCutRate).StringFixed(4),
+		PlanLocked:              account.IsMarketPlanLocked(),
+		PlanChangeCooldownHours: DefaultMarketPlanChangeCooldownHours,
+		AvailablePlanKinds:      []OwnerPlanKindOption{},
 	}
 	listedInAsk := false
 	if listing != nil {
@@ -380,6 +430,33 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 				return nil, err
 			}
 			view.AllowedTiers = tiers
+			if listing.Plan != nil && *listing.Plan != "" && IsGroupPlatformUserVisible(account.Platform) && SupportsHostedPlanKindPlatform(account.Platform) {
+				activePlans, err := s.repo.ListActiveMarketPlans(ctx, account.Platform, account.IsMarketPlatformRelay())
+				if err != nil {
+					return nil, err
+				}
+				activeSet := make(map[string]struct{}, len(activePlans))
+				for _, mp := range activePlans {
+					activeSet[mp] = struct{}{}
+				}
+				for _, kind := range HostedPlanKindsForPlatform(account.Platform) {
+					mp := MarketPlanForKind(kind)
+					if _, ok := activeSet[mp]; ok {
+						view.AvailablePlanKinds = append(view.AvailablePlanKinds, OwnerPlanKindOption{
+							Kind:       kind,
+							MarketPlan: mp,
+						})
+					}
+				}
+			}
+			nextPlan, err := s.repo.NextOwnerPlanChangeAt(ctx, account.ID, DefaultMarketPlanChangeCooldownHours)
+			if err != nil {
+				return nil, err
+			}
+			if nextPlan != nil {
+				at := ceilToSecond(*nextPlan)
+				view.NextPlanChangeAt = &at
+			}
 		}
 		next, err := s.repo.NextOwnerSwitchAt(ctx, account.ID, cfg.ModeSwitchCooldownHours)
 		if err != nil {
@@ -455,6 +532,17 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 	// from a free pricing tier while free pricing is off.
 	view.CanUnlist = view.Mode == MarketModeShared &&
 		(view.NextSwitchAt == nil || !cfg.Enabled || !IsGroupPlatformUserVisible(account.Platform) || (listedInAsk && !cfg.FreePricingEnabled))
+	view.CanChangePlan = cfg.Enabled &&
+		IsGroupPlatformUserVisible(account.Platform) &&
+		SupportsHostedPlanKindPlatform(account.Platform) &&
+		MarketAccountIneligibleReason(account) == "" &&
+		listing != nil &&
+		listing.Status == MarketListingStatusUnlisted &&
+		listing.Plan != nil && *listing.Plan != "" &&
+		!view.PlanLocked &&
+		account.OwnerWithdrawRequestedAt == nil &&
+		view.NextPlanChangeAt == nil &&
+		len(view.AvailablePlanKinds) > 0
 	return view, nil
 }
 

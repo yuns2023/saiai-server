@@ -170,6 +170,29 @@ the reason to the user.
   `hosted_plan_kind` (coalesced with `claude_plan_kind` for legacy rows)
   alongside `claude_plan_kind`.
 
+### Owner self-service plan change (with guardrails)
+
+- `PUT /api/v1/hosted/owned-accounts/:id/market/plan` with
+  `{ "plan_kind": "<plan_kind>" }`: lets the current owner update both the
+  declared `hosted_plan_kind` (and `claude_plan_kind` for Anthropic) and the
+  derived `account_market_listings.plan` in one transaction, returning the
+  updated `OwnerMarketView`.
+- Guardrails enforced under the account row lock:
+  - Must be in `unlisted` (self-use) state (409 `MARKET_PLAN_CHANGE_REQUIRES_UNLISTED`
+    while `listed`; 409 `MARKET_LISTING_REVOKED` / 404 `MARKET_LISTING_NOT_FOUND` otherwise).
+  - Requires `market_enabled`, platform user visibility, structural market
+    eligibility, and an active compatible market tier for the derived plan.
+  - Anti-arbitrage cooldown: at most one owner plan change per 24 hours
+    (`owner_plan_change` audit event in `account_market_listing_events`; 429
+    `MARKET_PLAN_CHANGE_COOLDOWN` with `Retry-After` and `metadata.next_plan_change_at`).
+    Idempotent submissions (unchanged `plan_kind` and `market_plan`) do not
+    consume the cooldown.
+  - Administrator lock / override: `PUT /api/v1/admin/accounts/:id/market-listing`
+    accepts optional `"plan_locked": true|false` (persisted in
+    `accounts.extra.market_plan_locked`, protected from stale account edits).
+    When locked, owner changes fail with 403 `MARKET_PLAN_LOCKED`, while
+    administrators can still override the plan or unlock it at any time.
+
 ## Settings (系统设置 → 托管自助上号)
 
 | Setting | Default | Allowed |

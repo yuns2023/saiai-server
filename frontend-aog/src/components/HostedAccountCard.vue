@@ -296,6 +296,7 @@ function earningTitle(s: HostedUsageSummary | null): string | undefined {
           :rank-stale="rankStale"
           :blocked="attention || paused || stopping"
           :plan-shown="!!sellPlanName(a.market_plan)"
+          :current-kind="a.hosted_plan_kind ?? a.claude_plan_kind ?? null"
           :name="title"
           @reload="emit('reloadMarket')"
         />

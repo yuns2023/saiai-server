@@ -373,4 +373,28 @@ describe('AccountMarketModal', () => {
     expect(market.putListing).toHaveBeenCalledWith(11, { plan: 'grok_heavy' })
     grok.unmount()
   })
+
+  it('toggles plan_locked and sends it only when changed', async () => {
+    market.getListing.mockResolvedValue(view({ listing: listing({ plan: 'max' }), plan_locked: false }))
+    const w = await mountModal({ claude_plan_kind: 'max' })
+    const checkbox = w.get('[data-testid=market-plan-locked]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+
+    // Toggling lock on sends plan_locked: true alongside plan.
+    await checkbox.setValue(true)
+    market.putListing.mockResolvedValue(view({ listing: listing({ plan: 'max', version: 2 }), plan_locked: true }))
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(market.putListing).toHaveBeenCalledWith(11, { plan: 'max', plan_locked: true })
+    expect((w.get('[data-testid=market-plan-locked]').element as HTMLInputElement).checked).toBe(true)
+
+    // Saving again without changing lock omits plan_locked.
+    market.getListing.mockResolvedValue(view({ listing: listing({ plan: 'max', version: 2 }), plan_locked: true }))
+    market.putListing.mockResolvedValue(view({ listing: listing({ plan: 'pro', version: 3 }), plan_locked: true }))
+    await w.get('[data-testid=market-plan]').setValue('pro')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(market.putListing).toHaveBeenLastCalledWith(11, { plan: 'pro' })
+    w.unmount()
+  })
 })

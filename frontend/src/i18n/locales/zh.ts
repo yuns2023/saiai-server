@@ -123,6 +123,7 @@ export default {
       planNoTier: '没有可用档位',
       planRequired: '请选择套餐。',
       planPreview: '保存后生效。',
+      planLockedLabel: '锁定套餐（禁止号主在托管页自行修改套餐）',
       kind: '号主自报类型：{kind}（账号菜单「账号类型」可修改）',
       kindMismatch: '号主自报 {kind}，对应套餐是 {plan}；当前选择与之不同。',
       regrantHint: '已撤销：保存套餐会重新开通共享，号主仍要自己切换到共享。',
