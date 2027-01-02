@@ -211,6 +211,22 @@ describe('HostedMarket owner self-service plan change', () => {
     expect(w.get('[data-testid=market-error]').text()).toContain('暂未开放')
   })
 
+  it('keeps the change-type button when the sole available option differs from the current plan', () => {
+    const w = mount(HostedMarket, {
+      props: {
+        view: makeView({
+          plan: 'agy_pro',
+          available_plan_kinds: [{ kind: 'agy_ultra', market_plan: 'agy_ultra' }]
+        }),
+        apply: () => true,
+        currentKind: 'agy_pro',
+        name: 'test agy'
+      },
+      global: { plugins: [i18n], stubs: { Teleport: true } }
+    })
+    expect(w.find('[data-testid=market-change-plan]').exists()).toBe(true)
+  })
+
   it('reloads the market view automatically once next_plan_change_at expires', () => {
     vi.useFakeTimers()
     try {

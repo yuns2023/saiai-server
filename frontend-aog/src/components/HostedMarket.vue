@@ -595,8 +595,12 @@ watch(
     }
   }
 )
+function isSamePlanOption(opt: OwnerPlanKindOption): boolean {
+  return props.currentKind === opt.kind && props.view.plan === opt.market_plan
+}
+const hasAlternativePlan = computed(() => planOptions.value.some((o) => !isSamePlanOption(o)))
 const canChangePlan = computed(
-  () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && planOptions.value.length > 1 && !planLocked.value && !planCooldownActive.value
+  () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && hasAlternativePlan.value && !planLocked.value && !planCooldownActive.value
 )
 
 const changingPlan = ref(false)
@@ -608,7 +612,7 @@ const pickedPlanOption = computed(() => planOptions.value.find((o) => o.kind ===
 const pickedPlanUnchanged = computed(() => {
   const opt = pickedPlanOption.value
   if (!opt) return true
-  return props.currentKind === opt.kind && props.view.plan === opt.market_plan
+  return isSamePlanOption(opt)
 })
 
 function planOptionLabel(opt: OwnerPlanKindOption): string {
