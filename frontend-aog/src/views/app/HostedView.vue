@@ -726,7 +726,7 @@ onMounted(() => {
     <p v-else-if="listFailed && !hosted.accounts.length" class="mt-6 text-sm text-seal" role="alert" data-testid="hosted-list-error">
       {{ t('common.loadFailed') }} <button type="button" class="btn btn-quiet btn-sm" @click="loadAccounts()">{{ t('common.retry') }}</button>
     </p>
-    <p v-else-if="!hosted.accounts.length" class="mt-6 border-t border-rule-strong py-10 text-center text-sm text-ink-2" data-testid="hosted-empty">
+    <p v-else-if="!hosted.accounts.length && !(activeTab === 'add' && !showTabBar && onboardEnabled)" class="mt-6 border-t border-rule-strong py-10 text-center text-sm text-ink-2" data-testid="hosted-empty">
       {{ onboardEnabled ? t('hosted.emptyOnboard') : t('hosted.empty') }}
     </p>
     <p v-else-if="listFailed" class="mt-4 text-sm text-seal" role="alert">

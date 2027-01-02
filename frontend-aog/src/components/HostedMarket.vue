@@ -123,8 +123,11 @@ const needsAdmin = useAdminContact()
 const state = computed(() => shareState(props.view))
 /** Not granted because an administrator revoked the listing (said as such, not as "not enabled yet"). */
 const revoked = computed(() => state.value === 'notGranted' && props.view.status === 'revoked')
-/** Sharing market is not supported for this account's platform yet. */
-const platformUnsupported = computed(() => state.value === 'notGranted' && !revoked.value && props.view.unavailable_reasons.includes('platform_not_anthropic'))
+/** Sharing market is not open or not supported for this account's platform yet. */
+const platformUnavailable = computed(() => state.value === 'notGranted' && !revoked.value && props.view.unavailable_reasons.includes('platform_not_available'))
+const platformUnsupported = computed(
+  () => state.value === 'notGranted' && !revoked.value && (props.view.unavailable_reasons.includes('platform_not_anthropic') || platformUnavailable.value)
+)
 const closed = computed(() => marketClosed(props.view))
 /** The owner paused the account: a shared one takes no orders now (said in the mode line). */
 const paused = computed(() => props.view.unavailable_reasons.includes('owner_paused'))
@@ -593,7 +596,7 @@ watch(
   }
 )
 const canChangePlan = computed(
-  () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && planOptions.value.length > 0 && !planLocked.value && !planCooldownActive.value
+  () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && planOptions.value.length > 1 && !planLocked.value && !planCooldownActive.value
 )
 
 const changingPlan = ref(false)
@@ -965,7 +968,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       <button
         v-if="canChangePlan"
         type="button"
-        class="btn btn-line btn-sm max-sm:min-h-11"
+        class="btn btn-quiet btn-sm max-sm:min-h-11"
         :disabled="busy"
         data-testid="market-change-plan"
         @click="openChangePlan"
@@ -975,7 +978,9 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     </div>
 
     <template v-if="state === 'notGranted'">
-      <p v-if="platformUnsupported" class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t('market.reason_platform_not_anthropic') }}</p>
+      <p v-if="platformUnsupported" class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">
+        {{ t(platformUnavailable ? 'market.reason_platform_not_available' : 'market.reason_platform_not_anthropic') }}
+      </p>
       <p v-else class="mt-1 text-xs text-ink-2" data-testid="market-not-granted">{{ t(revoked ? 'market.revoked' : 'market.notGranted') }}<CommunityLink kind="admin" /></p>
       <p v-if="closed" class="mt-1 text-xs text-ink-3" data-testid="market-closed">{{ t('market.marketClosed') }}</p>
     </template>
@@ -1013,10 +1018,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     <p v-if="state !== 'notGranted' && planLocked" class="mt-2 text-xs text-ink-3" data-testid="market-plan-locked">
       {{ t('market.planLockedHint') }}<CommunityLink kind="admin" />
     </p>
-    <p v-else-if="state === 'shared' && planOptions.length > 1" class="mt-2 text-xs text-ink-3" data-testid="market-plan-unlist-hint">
-      {{ t('market.planChangeUnlistHint') }}
-    </p>
-    <p v-else-if="state === 'selfUse' && planCooldownActive && nextPlanChangeAt" class="mt-2 text-xs text-ink-3" data-testid="market-next-plan-change">
+    <p v-else-if="state !== 'notGranted' && planCooldownActive && nextPlanChangeAt" class="mt-2 text-xs text-ink-3" data-testid="market-next-plan-change">
       {{ t('market.nextPlanChange', { time: when(nextPlanChangeAt) }) }}
     </p>
     <p v-if="!closedCanLeave && (nextSwitchShown || reshareRuleShown)" class="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-3">

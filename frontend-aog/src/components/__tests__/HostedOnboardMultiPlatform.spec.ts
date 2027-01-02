@@ -271,7 +271,7 @@ describe('HostedOnboard multi-platform', () => {
       // Session is NOT discarded; calm pending status shows 10s wait.
       expect(w.find('[data-testid=onboard-device-panel]').exists()).toBe(true)
       expect(w.find('[data-testid=onboard-error]').exists()).toBe(false)
-      expect(w.get('[data-testid=onboard-grok-pending]').text()).toContain('10 秒后自动复查')
+      expect(w.get('[data-testid=onboard-grok-pending]').text()).toContain('还没检测到授权，10 秒后再查…')
       expect(hosted.submitApplication).toHaveBeenCalledTimes(1)
       expect(hosted.submitApplication).toHaveBeenCalledWith({
         platform: 'grok',
@@ -558,6 +558,117 @@ describe('HostedOnboard multi-platform', () => {
     await flushPromises()
     expect(w.get('[data-testid=onboard-error]').text()).toContain('The identity of this account could not be confirmed.')
     expect(w.get('[data-testid=onboard-error]').text()).not.toContain('Claude')
+    i18n.global.locale.value = 'zh'
+  })
+
+  it('uses device-code wording on Grok expiry/failure and flat-paper bg-shell styling on the device panel', async () => {
+    vi.useFakeTimers()
+    try {
+      const now = new Date('2027-01-02T03:00:00Z')
+      vi.setSystemTime(now)
+      const w = await mountMulti()
+      await w.get('[data-testid=onboard-platform-grok]').trigger('click')
+      expect(w.get('[data-testid=onboard-submit]').text()).toBe('已授权，提交')
+
+      hosted.createAuthUrl.mockResolvedValueOnce({
+        session_id: 'grok-exp-1',
+        platform: 'grok',
+        auth_flow: 'device_code',
+        verification_uri: 'https://accounts.x.ai/device',
+        user_code: 'EXPI-1234',
+        interval_seconds: 5,
+        expires_at: new Date(now.getTime() + 5000).toISOString()
+      })
+      await w.get('[data-testid=onboard-generate]').trigger('click')
+      await flushPromises()
+
+      const panel = w.get('[data-testid=onboard-device-panel]')
+      expect(panel.classes()).toContain('bg-shell')
+      expect(panel.classes()).toContain('border-y')
+      expect(panel.classes()).not.toContain('bg-paper-2')
+      expect(panel.classes()).not.toContain('border-l-2')
+
+      // Expire the device code via timer: expired badge uses device-code copy, not auth link copy.
+      await vi.advanceTimersByTimeAsync(6000)
+      await flushPromises()
+      expect(w.get('[data-testid=onboard-expired]').text()).toBe('设备码已过期，请重新获取。')
+      expect(w.get('[data-testid=onboard-expired]').text()).not.toContain('授权链接')
+
+      // Generate a fresh code and fail with SELF_ONBOARD_SESSION_INVALID: error + retry hint both use device-code wording.
+      hosted.createAuthUrl.mockResolvedValueOnce({
+        session_id: 'grok-exp-2',
+        platform: 'grok',
+        auth_flow: 'device_code',
+        verification_uri: 'https://accounts.x.ai/device',
+        user_code: 'FAIL-5678',
+        interval_seconds: 5,
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      })
+      await w.get('[data-testid=onboard-generate]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid=onboard-name]').setValue('Grok Test')
+      await w.get('[data-testid=onboard-kind-grok_pro]').setValue(true)
+      hosted.submitApplication.mockRejectedValueOnce({ status: 400, reason: 'SELF_ONBOARD_SESSION_INVALID' })
+      await w.get('form').trigger('submit')
+      await flushPromises()
+      const errText = w.get('[data-testid=onboard-error]').text()
+      expect(errText).toContain('设备码已失效或已用过。')
+      expect(errText).toContain('请重新获取设备码并在浏览器确认后再提交')
+      expect(errText).not.toContain('授权链接')
+
+      // English Grok submit button uses American English without "review".
+      i18n.global.locale.value = 'en'
+      await flushPromises()
+      expect(w.get('[data-testid=onboard-submit]').text()).toBe("I've authorized, submit")
+      i18n.global.locale.value = 'zh'
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('focuses the first invalid proxy input when Grok device code generation fails proxy validation', async () => {
+    setActivePinia(createPinia())
+    i18n.global.locale.value = 'zh'
+    const w = mount(HostedOnboard, {
+      props: { config: makeConfig({ exchange_proxy_configured: false }), pendingCount: 0 },
+      global: { plugins: [i18n] },
+      attachTo: document.body
+    })
+    await flushPromises()
+    await w.get('[data-testid=onboard-risk-accept]').setValue(true)
+    await w.get('[data-testid=onboard-risk-continue]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid=onboard-platform-grok]').trigger('click')
+
+    // Missing host+port -> focuses host input.
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(w.get('[data-testid=onboard-proxy-host]').element)
+
+    // Host filled, port still empty -> focuses port input.
+    await w.get('[data-testid=onboard-proxy-host]').setValue('proxy.example.com')
+    await w.get('[data-testid=onboard-generate]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(w.get('[data-testid=onboard-proxy-port]').element)
+  })
+
+  it('does not fall back to Claude copy when only a single non-Claude platform is open', async () => {
+    const w = await mountMulti(makeConfig({ platforms: ['openai'], fee_rates_by_platform: { openai: 0.02 } }), false, 'zh')
+    expect(w.get('#onboard-title').text()).toBe('添加托管号')
+    expect(w.text()).not.toContain('Claude')
+    expect(w.text()).not.toContain('Anthropic')
+
+    await w.get('[data-testid=onboard-risk-accept]').setValue(true)
+    await w.get('[data-testid=onboard-risk-continue]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=onboard-platform-picker]').exists()).toBe(false)
+    expect(w.find('[data-testid=onboard-kind-codex_pro]').exists()).toBe(true)
+    expect(w.get('[data-testid=onboard-proxy-why]').text()).not.toContain('Claude')
+
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(w.get('#onboard-title').text()).toBe('Add a hosted account')
+    expect(w.get('[data-testid=onboard-proxy-why]').text()).not.toContain('Claude')
     i18n.global.locale.value = 'zh'
   })
 })

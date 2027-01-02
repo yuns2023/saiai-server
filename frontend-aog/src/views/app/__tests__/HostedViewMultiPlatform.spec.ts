@@ -283,9 +283,9 @@ describe('HostedView multi-platform accounts', () => {
     // Folded statement lines show clean selling plans, prices, and earnings for all 3 platforms
     expect(w.get('[data-testid=hosted-account-50] [data-testid=hosted-row-mode]').text()).toBe('自用')
     expect(w.get('[data-testid=hosted-account-51] [data-testid=hosted-row-mode]').text()).toBe('共享中')
-    expect(w.get('[data-testid=hosted-account-51] [data-testid=hosted-row-plan]').text()).toBe('在 Antigravity Ultra 套餐出售')
+    expect(w.get('[data-testid=hosted-account-51] [data-testid=hosted-row-plan]').text()).toBe('Antigravity Ultra 套餐')
     expect(w.get('[data-testid=hosted-account-51] [data-testid=hosted-row-price]').text()).toBe('官方价的 25%')
-    expect(w.get('[data-testid=hosted-account-52] [data-testid=hosted-row-plan]').text()).toBe('在 Grok Heavy 套餐出售')
+    expect(w.get('[data-testid=hosted-account-52] [data-testid=hosted-row-plan]').text()).toBe('Grok Heavy 套餐')
     expect(w.get('[data-testid=hosted-account-52] [data-testid=hosted-row-price]').text()).toBe('官方价的 150%')
 
     // Unfold Codex card and share into ask tier with ask_rate 0.24
@@ -357,7 +357,7 @@ describe('HostedView multi-platform accounts', () => {
 
     const w = await mountHosted([codexApiKey, agyUnmarked], 'zh', { 60: codexView, 61: agyView })
     expect(w.get('[data-testid=market-60] [data-testid=market-reasons]').text()).toContain('只支持 OAuth 授权的账号共享。')
-    expect(w.get('[data-testid=market-61] [data-testid=market-reasons]').text()).toContain('这个号还没有新版平台授权标记，暂不能共享。')
+    expect(w.get('[data-testid=market-61] [data-testid=market-reasons]').text()).toContain('这个号的授权信息需要更新，暂不能共享。')
     w.unmount()
 
     // GROUP_PLATFORM_NOT_AVAILABLE refusal when platform visibility switch turns off mid-action
@@ -541,7 +541,7 @@ describe('HostedView multi-platform accounts', () => {
     const w = mount(HostedView, { global: { plugins: [i18n, router] }, attachTo: document.body })
     await flushPromises()
 
-    expect(w.get('[data-testid=hosted-account-70] [data-testid=hosted-kind]').text()).toBe('Codex Plus 订阅 · 在 Codex Plus 套餐出售')
+    expect(w.get('[data-testid=hosted-account-70] [data-testid=hosted-kind]').text()).toBe('Codex Plus 订阅')
     expect(w.get('[data-testid=hosted-account-71] [data-testid=hosted-kind]').text()).toBe('Grok Heavy 订阅')
 
     await w.get('[data-testid=hosted-tab-add]').trigger('click')
@@ -553,5 +553,30 @@ describe('HostedView multi-platform accounts', () => {
     expect(w.get('[data-testid=app-102] [data-testid=app-kind]').text()).toBe('订阅类型：Antigravity Pro')
     expect(w.get('[data-testid=app-103] [data-testid=app-platform]').text()).toBe('Grok')
     expect(w.get('[data-testid=app-103] [data-testid=app-kind]').text()).toBe('订阅类型：Grok Heavy')
+  })
+
+  it('shows platform_not_available without an admin contact link when a platform is not open yet', async () => {
+    const grokAcc = makeAccount({ account_id: 80, platform: 'grok', type: 'oauth' })
+    const unavailableView: OwnerMarketView = {
+      account_id: 80,
+      market_enabled: true,
+      status: 'not_configured',
+      selected_group_id: null,
+      version: 0,
+      plan: null,
+      mode: 'self_use',
+      cooldown_hours: 24,
+      next_switch_at: null,
+      allowed_tiers: [],
+      unavailable_reasons: ['not_configured', 'platform_not_available'],
+      can_list: false,
+      can_unlist: false,
+      upstream_windows: []
+    }
+    const w = await mountHosted([grokAcc], 'zh', { 80: unavailableView })
+    const line = w.get('[data-testid=market-80] [data-testid=market-not-granted]')
+    expect(line.text()).toBe('该平台暂未开放共享')
+    expect(line.text()).not.toContain('管理员')
+    expect(line.find('a').exists()).toBe(false)
   })
 })
