@@ -43,8 +43,8 @@ const (
 	MarketListingActorOwner  = "owner"
 	MarketListingActorSystem = "system"
 
-	MarketListingActionAdminConfigure = "admin_configure"
-	MarketListingActionAdminRevoke    = "admin_revoke"
+	MarketListingActionAdminConfigure  = "admin_configure"
+	MarketListingActionAdminRevoke     = "admin_revoke"
 	MarketListingActionOwnerList       = "owner_list"
 	MarketListingActionOwnerSwitch     = "owner_switch"
 	MarketListingActionOwnerUnlist     = "owner_unlist"
@@ -140,7 +140,7 @@ var (
 	ErrMarketAdminMembershipConflict = infraerrors.Conflict("MARKET_ADMIN_MEMBERSHIP_CONFLICT", "the account is already an admin member of this tier")
 	// ErrMarketMembershipConflict: an admin binding would replace a market
 	// listing of the same (account, group) pair; revoke the listing first.
-	ErrMarketMembershipConflict = infraerrors.Conflict("MARKET_MEMBERSHIP_CONFLICT", "the account is listed in this group by its owner; revoke the market listing first")
+	ErrMarketMembershipConflict         = infraerrors.Conflict("MARKET_MEMBERSHIP_CONFLICT", "the account is listed in this group by its owner; revoke the market listing first")
 	ErrMarketListingRevoked             = infraerrors.Conflict("MARKET_LISTING_REVOKED", "sharing was revoked by an administrator")
 	ErrMarketPlanLocked                 = infraerrors.Forbidden("MARKET_PLAN_LOCKED", "the account plan is locked by an administrator")
 	ErrMarketPlanChangeRequiresUnlisted = infraerrors.Conflict("MARKET_PLAN_CHANGE_REQUIRES_UNLISTED", "switch the account back to self-use before changing its plan")

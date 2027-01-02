@@ -757,6 +757,10 @@ const confirmBody = computed(() => {
   return hours > 0 ? t('market.confirmShareBody', { hours }) : t('market.confirmShareBodyNoCooldown')
 })
 
+const changePlanBody = computed(() =>
+  planCooldownHours.value > 0 ? t('market.changePlanBody', { hours: planCooldownHours.value }) : t('market.changePlanBodyNoCooldown')
+)
+
 const repriceBody = computed(() => (cooldown.value > 0 ? t('market.repriceBody', { hours: cooldown.value }) : t('market.repriceBodyNoCooldown')))
 /** 同档报价排名 of the current price, when the server reports one (listed at a free price) and it is not stale. */
 const rankShown = computed(() => listedAsk.value && !props.rankStale && props.view.ask_rank != null && props.view.ask_rank_total != null)
@@ -1007,7 +1011,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
       no "next switch" time either, it would read as a wait for the open button.
     -->
     <p v-if="state !== 'notGranted' && planLocked" class="mt-2 text-xs text-ink-3" data-testid="market-plan-locked">
-      {{ t('market.planLockedHint') }}
+      {{ t('market.planLockedHint') }}<CommunityLink kind="admin" />
     </p>
     <p v-else-if="state === 'shared' && planOptions.length > 1" class="mt-2 text-xs text-ink-3" data-testid="market-plan-unlist-hint">
       {{ t('market.planChangeUnlistHint') }}
@@ -1131,7 +1135,7 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
     <ConfirmDialog
       :open="changingPlan"
       :title="t('market.changePlanTitle', { name: accountName })"
-      :body="planCooldownHours > 0 ? t('market.changePlanBody', { hours: planCooldownHours }) : t('market.changePlanBodyNoCooldown')"
+      :body="changePlanBody"
       :confirm-label="t('market.changePlanSave')"
       :busy="busy || sending"
       :confirm-disabled="!pickedPlanOption || pickedPlanUnchanged"

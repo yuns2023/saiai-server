@@ -72,13 +72,13 @@ beforeEach(() => {
 })
 
 describe('ConfirmDialog callers', () => {
-  it('the 13 callers: every one passes busy; only the two whose confirm cancels something relabel the dismiss button (返回)', () => {
+  it('the 14 callers: every one passes busy; only the two whose confirm cancels something relabel the dismiss button (返回)', () => {
     const all = usages()
     const perFile = all.reduce<Record<string, number>>((acc, u) => ({ ...acc, [u.file]: (acc[u.file] ?? 0) + 1 }), {})
     expect(perFile).toEqual({
       'components/HostedApplications.vue': 1,
       'components/HostedEarnings.vue': 1,
-      'components/HostedMarket.vue': 2,
+      'components/HostedMarket.vue': 3,
       'components/HostedPayouts.vue': 4,
       'views/app/BillingView.vue': 2,
       'views/app/HostedView.vue': 1,
