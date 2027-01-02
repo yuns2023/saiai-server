@@ -1161,6 +1161,9 @@ func (r *marketListingRepository) OwnerChangePlan(ctx context.Context, p service
 	if current.Status != service.MarketListingStatusUnlisted {
 		return nil, service.ErrMarketPlanChangeRequiresUnlisted
 	}
+	if current.Plan == nil || *current.Plan == "" {
+		return nil, service.NewMarketAccountNotEligibleError(service.MarketReasonNoPlan)
+	}
 
 	var currentKind sql.NullString
 	if err := scanSingleRow(ctx, tx,

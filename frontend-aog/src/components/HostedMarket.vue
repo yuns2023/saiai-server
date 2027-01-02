@@ -108,6 +108,7 @@ onUnmounted(() => {
   mounted = false
   clearCooldownTimer()
   clearAskTimer()
+  clearPlanCooldownTimer()
 })
 
 function clearCooldownTimer(): void {
@@ -551,6 +552,46 @@ const nextPlanChangeAt = computed(() => {
   return typeof at === 'string' && at && !Number.isNaN(Date.parse(at)) ? at : null
 })
 const planCooldownActive = computed(() => !!nextPlanChangeAt.value && Date.parse(nextPlanChangeAt.value) > nowMs.value)
+let planCooldownTimer: ReturnType<typeof setTimeout> | null = null
+let planTimerFor: string | null = null
+function clearPlanCooldownTimer(): void {
+  if (planCooldownTimer) clearTimeout(planCooldownTimer)
+  planCooldownTimer = null
+  planTimerFor = null
+}
+watch(
+  nextPlanChangeAt,
+  (at) => {
+    if (!at) {
+      clearPlanCooldownTimer()
+      return
+    }
+    if (planCooldownTimer && planTimerFor === at) return
+    clearPlanCooldownTimer()
+    const ms = Date.parse(at) - Date.now()
+    if (ms > 0 && ms <= 25 * 3600_000) {
+      planTimerFor = at
+      planCooldownTimer = setTimeout(() => {
+        planCooldownTimer = null
+        planTimerFor = null
+        nowMs.value = Date.now()
+        if (mounted) emit('reload')
+      }, ms + 1000)
+    }
+  },
+  { immediate: true }
+)
+watch(
+  () => [props.view.can_change_plan, nextPlanChangeAt.value, nowMs.value] as const,
+  ([canChange, nextAt, now]) => {
+    if (!planCooldownHit.value) return
+    const at = planCooldownAt.value ?? nextAt
+    if (canChange === true || !at || Date.parse(at) <= now) {
+      planCooldownHit.value = false
+      planCooldownAt.value = null
+    }
+  }
+)
 const canChangePlan = computed(
   () => state.value === 'selfUse' && !props.blocked && props.view.can_change_plan === true && planOptions.value.length > 0 && !planLocked.value && !planCooldownActive.value
 )
@@ -817,6 +858,8 @@ async function send(action: Action, body: OwnerMarketUpdate): Promise<void> {
   cooldownAt.value = null
   askTooSoon.value = false
   askTooSoonAt.value = null
+  planCooldownHit.value = false
+  planCooldownAt.value = null
   hosted.ownerBusy = props.view.account_id
   const session = hosted.session()
   // Until the account list is read again after this write, pages that judge from it claim nothing about sharing.

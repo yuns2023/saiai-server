@@ -167,6 +167,16 @@ func TestOwnerChangePlanAndAdminLockIntegration(t *testing.T) {
 		 WHERE account_id = $1`, agyAcc.ID)
 	require.NoError(t, err)
 
+	// 5b. Legacy unlisted row with NULL plan must not be granted a plan by the owner.
+	_, err = integrationDB.ExecContext(ctx, "UPDATE account_market_listings SET plan = NULL WHERE account_id = $1", agyAcc.ID)
+	require.NoError(t, err)
+	_, err = market.OwnerChangePlan(ctx, service.MarketOwnerPlanChangeParams{
+		OwnerUserID: owner.ID, AccountID: agyAcc.ID, PlanKind: service.HostedPlanKindAgyUltra, CooldownHours: 24,
+	})
+	requireReason(t, err, "MARKET_ACCOUNT_NOT_ELIGIBLE")
+	_, err = integrationDB.ExecContext(ctx, "UPDATE account_market_listings SET plan = 'agy_pro' WHERE account_id = $1", agyAcc.ID)
+	require.NoError(t, err)
+
 	// 6. Owner changes unlisted Antigravity account from agy_pro -> agy_ultra: updates both hosted_plan_kind and listing.plan.
 	changed, err := market.OwnerChangePlan(ctx, service.MarketOwnerPlanChangeParams{
 		OwnerUserID: owner.ID, AccountID: agyAcc.ID, PlanKind: service.HostedPlanKindAgyUltra, CooldownHours: 24,
@@ -190,26 +200,48 @@ func TestOwnerChangePlanAndAdminLockIntegration(t *testing.T) {
 	require.NotNil(t, nextAt)
 	require.True(t, nextAt.After(time.Now().Add(23*time.Hour)))
 
-	// 8. Admin lock prevents owner plan change and survives generic repo.Update; unlock restores it.
+	// 8. Admin lock prevents owner plan change and survives stale generic repo.Update & UpdateLocked; unlock restores it.
+	staleBeforeLock, err := accRepo.GetByID(ctx, claudeAcc.ID)
+	require.NoError(t, err)
 	lockTrue := true
 	_, err = market.AdminConfigure(ctx, service.MarketAdminConfigureParams{
 		AccountID: claudeAcc.ID, AdminUserID: 1, Plan: "pro", PlanLocked: &lockTrue,
 	})
 	require.NoError(t, err)
+	// Stale whole-row Update (captured before the lock) must preserve market_plan_locked.
+	staleBeforeLock.Name = claudeAcc.Name + "-stale"
+	require.NoError(t, accRepo.Update(ctx, staleBeforeLock))
+	// UpdateLocked wiping Extra must also preserve market_plan_locked.
+	_, err = accRepo.UpdateLocked(ctx, claudeAcc.ID, func(a *service.Account) error {
+		a.Extra = map[string]any{
+			"claude_oauth_mode":           service.ClaudeOAuthModeCarpool,
+			"claude_oauth_carpool_limit":  5,
+			"claude_oauth_carpool_window": 24,
+		}
+		return nil
+	})
+	require.NoError(t, err)
 	facts, err := market.GetAccountFacts(ctx, claudeAcc.ID)
 	require.NoError(t, err)
-	require.True(t, facts.IsMarketPlanLocked())
+	require.True(t, facts.IsMarketPlanLocked(), "stale Update/UpdateLocked must not remove market_plan_locked")
 	_, err = market.OwnerChangePlan(ctx, service.MarketOwnerPlanChangeParams{
 		OwnerUserID: owner.ID, AccountID: claudeAcc.ID, PlanKind: service.HostedPlanKindTeamPremium, CooldownHours: 24,
 	})
 	requireReason(t, err, "MARKET_PLAN_LOCKED")
 
-	// Unlock via AdminConfigure -> owner changes pro -> team_premium (market plan = max, both plan_kind columns synced).
+	// Capture locked snapshot, then unlock via AdminConfigure: stale snapshot must not re-lock on Update.
+	staleWhileLocked, err := accRepo.GetByID(ctx, claudeAcc.ID)
+	require.NoError(t, err)
 	lockFalse := false
 	_, err = market.AdminConfigure(ctx, service.MarketAdminConfigureParams{
 		AccountID: claudeAcc.ID, AdminUserID: 1, Plan: "pro", PlanLocked: &lockFalse,
 	})
 	require.NoError(t, err)
+	staleWhileLocked.Name = claudeAcc.Name + "-unlocked"
+	require.NoError(t, accRepo.Update(ctx, staleWhileLocked))
+	factsAfterUnlock, err := market.GetAccountFacts(ctx, claudeAcc.ID)
+	require.NoError(t, err)
+	require.False(t, factsAfterUnlock.IsMarketPlanLocked(), "stale Update must not restore cleared market_plan_locked")
 	changedClaude, err := market.OwnerChangePlan(ctx, service.MarketOwnerPlanChangeParams{
 		OwnerUserID: owner.ID, AccountID: claudeAcc.ID, PlanKind: service.HostedPlanKindTeamPremium, CooldownHours: 24,
 	})

@@ -430,7 +430,7 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 				return nil, err
 			}
 			view.AllowedTiers = tiers
-			if IsGroupPlatformUserVisible(account.Platform) && SupportsHostedPlanKindPlatform(account.Platform) {
+			if listing.Plan != nil && *listing.Plan != "" && IsGroupPlatformUserVisible(account.Platform) && SupportsHostedPlanKindPlatform(account.Platform) {
 				activePlans, err := s.repo.ListActiveMarketPlans(ctx, account.Platform, account.IsMarketPlatformRelay())
 				if err != nil {
 					return nil, err
@@ -538,6 +538,7 @@ func (s *MarketListingService) ownerView(ctx context.Context, ownerUserID int64,
 		MarketAccountIneligibleReason(account) == "" &&
 		listing != nil &&
 		listing.Status == MarketListingStatusUnlisted &&
+		listing.Plan != nil && *listing.Plan != "" &&
 		!view.PlanLocked &&
 		account.OwnerWithdrawRequestedAt == nil &&
 		view.NextPlanChangeAt == nil &&

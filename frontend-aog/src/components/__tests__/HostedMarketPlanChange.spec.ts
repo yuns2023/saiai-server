@@ -148,5 +148,37 @@ describe('HostedMarket owner self-service plan change', () => {
     await flushPromises()
     expect(w.get('[data-testid=market-error]').text()).toContain('套餐刚改过')
     expect(w.emitted('reload')).toBeTruthy()
+
+    // Starting an unrelated market action clears the stale plan-cooldown error.
+    market.setListing.mockRejectedValueOnce({ status: 409, reason: 'MARKET_DISABLED' })
+    await w.get('[data-testid=market-share]').trigger('click')
+    await w.get('[data-testid=market-ask-input]').setValue('0.10')
+    await w.get('dialog[open] [data-testid=confirm-dialog-confirm]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid=market-error]').text()).not.toContain('套餐刚改过')
+    expect(w.get('[data-testid=market-error]').text()).toContain('暂未开放')
+  })
+
+  it('reloads the market view automatically once next_plan_change_at expires', () => {
+    vi.useFakeTimers()
+    try {
+      const now = new Date('2027-01-02T02:00:00Z')
+      vi.setSystemTime(now)
+      const deadline = new Date(now.getTime() + 10_000).toISOString()
+      const w = mount(HostedMarket, {
+        props: {
+          view: makeView({ next_plan_change_at: deadline, can_change_plan: false }),
+          apply: () => true,
+          currentKind: 'agy_pro',
+          name: 'test agy'
+        },
+        global: { plugins: [i18n], stubs: { Teleport: true } }
+      })
+      expect(w.emitted('reload')).toBeFalsy()
+      vi.advanceTimersByTime(11_000)
+      expect(w.emitted('reload')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
