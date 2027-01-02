@@ -82,8 +82,14 @@ const riskAccepted = ref(false)
 const acknowledged = ref(false)
 /** Moves focus to the first step once the form replaces the risk screen. */
 const formTop = ref<HTMLElement | null>(null)
+const proxyProtocolEl = ref<HTMLSelectElement | null>(null)
+const proxyHostEl = ref<HTMLInputElement | null>(null)
+const proxyPortEl = ref<HTMLInputElement | null>(null)
+const proxyUsernameEl = ref<HTMLInputElement | null>(null)
+const proxyPasswordEl = ref<HTMLInputElement | null>(null)
 async function acknowledge(): Promise<void> {
   if (!riskAccepted.value) return
+  if (!uncertain.value) receipt.value = null
   acknowledged.value = true
   await nextTick()
   formTop.value?.focus()
@@ -101,6 +107,7 @@ const availablePlatforms = computed<SupportedPlatform[]>(() => {
   return filtered.length > 0 ? filtered : ['anthropic']
 })
 const hasMultiplePlatforms = computed(() => availablePlatforms.value.length > 1)
+const isClaudeOnly = computed(() => availablePlatforms.value.length === 1 && availablePlatforms.value[0] === 'anthropic')
 const selectedPlatform = ref<SupportedPlatform>(availablePlatforms.value[0])
 const currentPlanKinds = computed(() => planKindsForPlatform(selectedPlatform.value))
 
@@ -239,7 +246,21 @@ async function generate(): Promise<void> {
   const multi = hasMultiplePlatforms.value
   if (platform === 'grok') {
     proxyTried.value = true
-    if (Object.keys(checkProxy(proxy, proxyRequired.value)).length > 0) return
+    const problems = checkProxy(proxy, proxyRequired.value)
+    if (Object.keys(problems).length > 0) {
+      await nextTick()
+      const target =
+        (problems.protocol && proxyProtocolEl.value) ||
+        (problems.host && proxyHostEl.value) ||
+        (problems.port && proxyPortEl.value) ||
+        (problems.username && proxyUsernameEl.value) ||
+        (problems.password && proxyPasswordEl.value) ||
+        (problems.auth && (!proxy.username ? proxyUsernameEl.value : proxyPasswordEl.value)) ||
+        proxyHostEl.value
+      target?.focus()
+      target?.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
   }
   const snapProxy = platform === 'grok' ? proxyPayload(proxy) : undefined
   const snapProxySig = platform === 'grok' ? proxySignature() : null
@@ -503,7 +524,7 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
     cancelGrokPoll()
     dropLink()
     grokSessionProxySig.value = null
-    error.value = t('onboard.linkExpired')
+    error.value = t('onboard.deviceCodeExpired')
     return
   }
   cancelGrokPoll()
@@ -544,7 +565,7 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
         cancelGrokPoll()
         dropLink()
         grokSessionProxySig.value = null
-        error.value = t('onboard.linkExpired')
+        error.value = t('onboard.deviceCodeExpired')
         return
       }
       if (link.value && waitSec > sessionInterval) {
@@ -578,7 +599,11 @@ async function runGrokSubmit(snap: GrokSubmitSnapshot): Promise<void> {
     if (uncertainFailure(e)) outcomeMayHaveChanged()
     if (!alive || snap.seq !== flowSeq) return
     cancelGrokPoll()
-    if (!noAnswer(e)) error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    if (!noAnswer(e)) {
+      if (errCode === 'SELF_ONBOARD_SESSION_INVALID') error.value = t('onboard.deviceCodeInvalid')
+      else if (errCode === 'SELF_ONBOARD_EXCHANGE_FAILED') error.value = t('onboard.deviceCodeExchangeFailed')
+      else error.value = t(`onboard.errors.${onboardErrorKey(e)}`, { n: props.config.max_pending })
+    }
     correlationId.value = onboardCorrelationId(e)
     if (errCode === 'SELF_ONBOARD_PENDING_LIMIT') emit('pendingLimit')
     if (submitNeedsNewLink(e)) {
@@ -680,25 +705,25 @@ onUnmounted(() => {
 
 <template>
   <section class="mt-8" aria-labelledby="onboard-title" data-testid="onboard">
-    <h2 id="onboard-title" class="text-md font-semibold">{{ hasMultiplePlatforms ? t('onboard.titleMulti') : t('onboard.title') }}</h2>
-    <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ hasMultiplePlatforms ? t('onboard.leadMulti') : t('onboard.lead') }}</p>
+    <h2 id="onboard-title" class="text-md font-semibold">{{ isClaudeOnly ? t('onboard.title') : t('onboard.titleMulti') }}</h2>
+    <p class="mt-1 max-w-[70ch] text-sm text-ink-2">{{ isClaudeOnly ? t('onboard.lead') : t('onboard.leadMulti') }}</p>
     <p class="mt-1 max-w-[70ch] text-sm text-ink-2" data-testid="onboard-fee">{{ feeText }}</p>
 
     <!-- 0. What is needed and the risk: acknowledged before anything is created -->
     <div v-if="!acknowledged" class="mt-4 max-w-[70ch] border-t border-rule-strong pt-5" role="group" aria-labelledby="onboard-risk-title" data-testid="onboard-risk">
       <p class="text-sm text-ink" data-testid="onboard-need">
         {{
-          hasMultiplePlatforms
+          isClaudeOnly
             ? proxyRequired
-              ? t('onboard.needMulti')
-              : t('onboard.needMultiNoProxy')
-            : proxyRequired
               ? t('onboard.need')
               : t('onboard.needNoProxy')
+            : proxyRequired
+              ? t('onboard.needMulti')
+              : t('onboard.needMultiNoProxy')
         }}
       </p>
       <h3 id="onboard-risk-title" class="mt-4 text-sm font-semibold">{{ t('onboard.riskTitle') }}</h3>
-      <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ hasMultiplePlatforms ? t('onboard.riskBodyMulti') : t('onboard.riskBody') }}</p>
+      <p class="mt-2 text-sm leading-6 text-ink" data-testid="onboard-risk-body">{{ isClaudeOnly ? t('onboard.riskBody') : t('onboard.riskBodyMulti') }}</p>
       <p v-if="done" class="mt-2 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
         {{ receiptText }} {{ t('onboard.riskAgain') }}
         <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
@@ -721,14 +746,6 @@ onUnmounted(() => {
     </div>
 
     <form v-else ref="formTop" tabindex="-1" class="mt-4 border-t border-rule-strong focus:outline-none" novalidate data-testid="onboard-form" @submit.prevent="submit">
-      <p v-if="done && !uncertain" class="mt-4 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
-        {{ receiptText }} {{ t('onboard.riskAgain') }}
-        <template v-if="receiptApproved">
-          <button type="button" class="btn btn-line btn-sm" :disabled="goState === 'loading'" data-testid="onboard-go-accounts" @click="emit('goAccounts', receiptNow?.account_id ?? null)">{{ goState === 'failed' ? t('common.retry') : t('onboard.goAccounts') }}</button>
-          <span v-if="goState === 'loading'" class="text-xs text-ink-3" data-testid="onboard-go-loading">{{ t('onboard.goAccountsLoading') }}</span>
-          <span v-else-if="goState === 'failed'" class="text-xs text-seal" role="alert" data-testid="onboard-go-failed">{{ t('onboard.goAccountsFailed') }}</span>
-        </template>
-      </p>
       <p v-if="pendingFull" class="mt-4 text-sm text-warn" role="status" data-testid="onboard-pending-full">
         {{ t('onboard.pendingFull', { n: config.max_pending }) }}
       </p>
@@ -804,18 +821,19 @@ onUnmounted(() => {
               </template>
             </template>
             <p v-else class="text-sm text-ink-2" data-testid="onboard-proxy-why">
-              {{ proxyRequired ? t('onboard.proxyWhyRequired') : hasMultiplePlatforms ? t('onboard.proxyWhyMulti') : t('onboard.proxyWhy') }}
+              {{ proxyRequired ? t('onboard.proxyWhyRequired') : isClaudeOnly ? t('onboard.proxyWhy') : t('onboard.proxyWhyMulti') }}
             </p>
             <div class="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-3 sm:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
               <label class="block">
                 <span class="label">{{ t('onboard.protocol') }}</span>
-                <select v-model="proxy.protocol" class="field mt-1" data-testid="onboard-proxy-protocol">
+                <select ref="proxyProtocolEl" v-model="proxy.protocol" class="field mt-1" data-testid="onboard-proxy-protocol">
                   <option v-for="p in PROXY_PROTOCOLS" :key="p" :value="p">{{ p }}</option>
                 </select>
               </label>
               <label class="block">
                 <span class="label">{{ t('onboard.host') }}</span>
                 <input
+                  ref="proxyHostEl"
                   v-model="proxy.host"
                   type="text"
                   class="field mt-1"
@@ -830,6 +848,7 @@ onUnmounted(() => {
               <label class="col-span-2 block sm:col-span-1">
                 <span class="label">{{ t('onboard.port') }}</span>
                 <input
+                  ref="proxyPortEl"
                   v-model="proxy.port"
                   type="text"
                   inputmode="numeric"
@@ -848,6 +867,7 @@ onUnmounted(() => {
               <label class="block">
                 <span class="label">{{ t('onboard.username') }}</span>
                 <input
+                  ref="proxyUsernameEl"
                   v-model="proxy.username"
                   type="text"
                   class="field mt-1"
@@ -861,6 +881,7 @@ onUnmounted(() => {
               <label class="block">
                 <span class="label">{{ t('onboard.password') }}</span>
                 <input
+                  ref="proxyPasswordEl"
                   v-model="proxy.password"
                   type="password"
                   class="field mt-1"
@@ -896,7 +917,7 @@ onUnmounted(() => {
                 </template>
                 <span class="num text-sm text-ink-2" data-testid="onboard-countdown">{{ t('onboard.expiresIn', { time: countdown }) }}</span>
               </template>
-              <span v-else-if="link" class="text-sm text-seal" role="alert" data-testid="onboard-expired">{{ t('onboard.linkExpired') }}</span>
+              <span v-else-if="link" class="text-sm text-seal" role="alert" data-testid="onboard-expired">{{ isDeviceCodeFlow ? t('onboard.deviceCodeExpired') : t('onboard.linkExpired') }}</span>
             </div>
 
             <p v-if="grokProxyDirtyNotice" class="mt-2 text-xs text-warn" role="status" data-testid="onboard-grok-proxy-changed">
@@ -904,7 +925,7 @@ onUnmounted(() => {
             </p>
 
             <!-- Grok Device Code panel -->
-            <div v-if="isDeviceCodeFlow && link && linkLive" class="mt-4 max-w-[36rem] space-y-3 rounded border border-rule-soft bg-paper-2 p-4" data-testid="onboard-device-panel">
+            <div v-if="isDeviceCodeFlow && link && linkLive" class="mt-4 max-w-[36rem] space-y-3 border-y border-rule-soft bg-shell px-4 py-3" data-testid="onboard-device-panel">
               <div v-if="deviceAuthHref" class="flex flex-wrap items-center gap-2">
                 <a
                   :href="deviceAuthHref"
@@ -973,13 +994,13 @@ onUnmounted(() => {
           {{ t('onboard.grokPendingWait', { seconds: pollSecondsLeft }) }}
         </p>
         <p v-if="error" class="mt-3 text-sm text-seal" role="alert" data-testid="onboard-error">
-          {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ t('onboard.newLinkNeeded') }}</template>
+          {{ error }}<CommunityLink v-if="needsAdmin(error) && !correlationId" kind="admin" /><template v-if="newLinkNeeded"> {{ isDeviceCodeFlow ? t('onboard.newDeviceCodeNeeded') : t('onboard.newLinkNeeded') }}</template>
           <span v-if="correlationId" class="mt-1 block text-xs text-ink-3" data-testid="onboard-correlation">
             <CommunityLink kind="correlation" /> <span class="font-mono select-all">{{ correlationId }}</span>
           </span>
         </p>
         <p v-else-if="done" class="mt-3 text-sm" :class="receiptTone" role="status" data-testid="onboard-done">
-          {{ receiptText }}<template v-if="uncertain && newLinkNeeded && check?.state !== 'checking'"> {{ t('onboard.newLinkNeeded') }}</template>
+          {{ receiptText }}<template v-if="uncertain && newLinkNeeded && check?.state !== 'checking'"> {{ isDeviceCodeFlow ? t('onboard.newDeviceCodeNeeded') : t('onboard.newLinkNeeded') }}</template>
           <button v-if="receiptUnknown" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-refresh" @click="refreshStatus">{{ t('onboard.refreshStatus') }}</button>
           <button v-if="showCandidates" type="button" class="btn btn-quiet btn-sm" data-testid="onboard-view-apps" @click="showApplications">{{ t('onboard.viewApplications') }}</button>
         </p>

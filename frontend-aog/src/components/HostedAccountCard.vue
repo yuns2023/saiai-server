@@ -79,10 +79,12 @@ const kindLine = computed(() => {
   if (a.value.platform && a.value.platform !== 'anthropic') {
     const kind = planKindName(a.value.hosted_plan_kind)
     const label = kind ? t('hosted.kindLine', { kind }) : nonAnthropicKindLabel(a.value.platform, a.value.type)
-    return [label, plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
+    const sells = plan && plan !== kind ? t('hosted.kindSells', { plan }) : ''
+    return [label, sells].filter(Boolean).join(' · ')
   }
   const kind = planKindName(a.value.hosted_plan_kind ?? a.value.claude_plan_kind)
-  return [kind ? t('hosted.kindLine', { kind }) : t('hosted.kindLineUnknown'), plan ? t('hosted.kindSells', { plan }) : ''].filter(Boolean).join(' · ')
+  const sells = plan && plan !== kind ? t('hosted.kindSells', { plan }) : ''
+  return [kind ? t('hosted.kindLine', { kind }) : t('hosted.kindLineUnknown'), sells].filter(Boolean).join(' · ')
 })
 
 /** A status this page has no label for (a newer server) reads 其他状态, never the raw code. */
@@ -155,7 +157,7 @@ const modeLabel = computed(() => {
 const rowPlan = computed(() => {
   const v = a.value.current ? props.marketView : null
   const plan = v && shareState(v) === 'shared' ? sellPlanName(v.plan) : ''
-  return plan ? t('hosted.kindSells', { plan }) : ''
+  return plan ? t('hosted.rowPlan', { plan }) : ''
 })
 const rowPrice = computed(() => {
   const v = a.value.current ? props.marketView : null

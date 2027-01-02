@@ -22,6 +22,7 @@ export const ADMIN_CONTACT_KEYS = [
   'market.reason_not_oauth',
   'market.reason_missing_platform_marker',
   'market.errors.MARKET_INVALID_PARAMS',
+  'market.errors.MARKET_PLAN_LOCKED',
   'payouts.errors.OWNER_PAYOUT_OWNER_DISABLED',
   'payouts.errors.OWNER_PAYOUT_PASSWORD_NOT_SET_NO_RESET',
   'onboard.errors.SELF_ONBOARD_IDENTITY_MISSING',

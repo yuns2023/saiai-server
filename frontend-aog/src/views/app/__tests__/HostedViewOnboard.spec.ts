@@ -118,12 +118,21 @@ describe('HostedView self-onboarding', () => {
     }
   })
 
-  it('switch on, no accounts: explains the empty list and shows the form', async () => {
+  it('switch on, no accounts: shows the onboard form directly without a redundant empty banner', async () => {
     const w = await mountView()
-    expect(w.get('[data-testid=hosted-empty]').text()).toContain('可以在「添加新号」提交自己的 Claude 号')
+    expect(w.find('[data-testid=hosted-empty]').exists()).toBe(false)
+    expect(w.find('[data-testid=hosted-tabs]').exists()).toBe(false)
     expect(w.find('[data-testid=onboard]').exists()).toBe(true)
     expect(w.get('[data-testid=onboard-fee]').text()).toContain('倍率由本站设定')
     expect(w.find('[data-testid=apps]').exists()).toBe(false)
+  })
+
+  it('switch on, no accounts, with earnings tab: shows platform-neutral empty copy without referencing Claude or a tab name', async () => {
+    const w = await mountView({ query: { tab: 'earnings' } })
+    const empty = w.get('[data-testid=hosted-empty]').text()
+    expect(empty).toContain('你名下还没有托管号')
+    expect(empty).not.toContain('Claude')
+    expect(empty).not.toContain('添加新号')
   })
 
   it('switch off: no form, the old empty text', async () => {

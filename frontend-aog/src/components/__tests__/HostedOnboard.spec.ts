@@ -431,7 +431,7 @@ describe('HostedOnboard', () => {
 
   it('at max_pending says so and cannot generate a link', async () => {
     const w = await mountForm(config({ max_pending: 3 }), 3)
-    expect(w.get('[data-testid=onboard-pending-full]').text()).toContain('你已有 3 个待审核的申请')
+    expect(w.get('[data-testid=onboard-pending-full]').text()).toContain('已有 3 条待审核申请')
     expect((w.get('[data-testid=onboard-generate]').element as HTMLButtonElement).disabled).toBe(true)
     await w.get('[data-testid=onboard-generate]').trigger('click')
     expect(hosted.createAuthUrl).not.toHaveBeenCalled()
@@ -617,6 +617,19 @@ describe('HostedOnboard', () => {
       }
       w.unmount()
     }
+  })
+
+  it('acknowledging risk for the next account clears the last receipt without showing duplicate receipts or riskAgain inside the form', async () => {
+    const w = await mountForm(config({ auto_approve_enabled: true }))
+    await generate(w)
+    hosted.submitApplication.mockResolvedValueOnce({ ...APP, status: 'approved', account_id: 31 })
+    await fillAndSubmit(w)
+    expect(w.findAll('[data-testid=onboard-done]')).toHaveLength(1)
+    expect(w.get('[data-testid=onboard-done]').text()).toContain('请重新确认风险')
+    await acceptRisk(w)
+    expect(w.find('[data-testid=onboard-form]').exists()).toBe(true)
+    expect(w.find('[data-testid=onboard-done]').exists()).toBe(false)
+    expect(w.text()).not.toContain('请重新确认风险')
   })
 
   it('a new link clears the last receipt', async () => {

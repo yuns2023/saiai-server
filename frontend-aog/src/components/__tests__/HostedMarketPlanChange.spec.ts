@@ -78,6 +78,8 @@ describe('HostedMarket owner self-service plan change', () => {
     })
 
     await w.get('[data-testid=market-change-plan]').trigger('click')
+    expect(w.get('[data-testid=market-change-plan]').classes()).toContain('btn-quiet')
+    expect(w.get('[data-testid=market-change-plan]').text()).toBe('修改订阅类型')
     expect(w.find('[data-testid=market-plan-form]').exists()).toBe(true)
     // Pre-selected current option keeps confirm disabled until a different option is picked.
     const confirmBtn = () => w.get('dialog[open] [data-testid=confirm-dialog-confirm]')
@@ -102,7 +104,20 @@ describe('HostedMarket owner self-service plan change', () => {
     expect(w.get('[data-testid=market-plan-locked]').text()).toContain('锁定')
   })
 
-  it('hides the change-plan button and prompts to unlist while shared', () => {
+  it('hides the change-plan button when only one plan option is available', () => {
+    const w = mount(HostedMarket, {
+      props: {
+        view: makeView({ available_plan_kinds: [{ kind: 'agy_pro', market_plan: 'agy_pro' }], can_change_plan: true }),
+        apply: () => true,
+        currentKind: 'agy_pro',
+        name: 'test agy'
+      },
+      global: { plugins: [i18n], stubs: { Teleport: true } }
+    })
+    expect(w.find('[data-testid=market-change-plan]').exists()).toBe(false)
+  })
+
+  it('hides the change-plan button without noisy unlist hint while shared, and still shows active cooldown', () => {
     const w = mount(HostedMarket, {
       props: {
         view: makeView({ status: 'listed', mode: 'shared', selected_group_id: 20, can_list: false, can_unlist: true, can_change_plan: false }),
@@ -113,7 +128,44 @@ describe('HostedMarket owner self-service plan change', () => {
       global: { plugins: [i18n], stubs: { Teleport: true } }
     })
     expect(w.find('[data-testid=market-change-plan]').exists()).toBe(false)
-    expect(w.get('[data-testid=market-plan-unlist-hint]').text()).toContain('切回自用')
+    expect(w.find('[data-testid=market-plan-unlist-hint]').exists()).toBe(false)
+    expect(w.find('[data-testid=market-next-plan-change]').exists()).toBe(false)
+    w.unmount()
+
+    const future = new Date(Date.now() + 5 * 3600_000).toISOString()
+    const wCooldown = mount(HostedMarket, {
+      props: {
+        view: makeView({
+          status: 'listed',
+          mode: 'shared',
+          selected_group_id: 20,
+          can_list: false,
+          can_unlist: true,
+          can_change_plan: false,
+          next_plan_change_at: future
+        }),
+        apply: () => true,
+        currentKind: 'agy_pro',
+        name: 'test agy'
+      },
+      global: { plugins: [i18n], stubs: { Teleport: true } }
+    })
+    expect(wCooldown.get('[data-testid=market-next-plan-change]').text()).toContain('下次可改套餐')
+  })
+
+  it('appends admin contact link when MARKET_PLAN_LOCKED is returned', async () => {
+    market.changePlan.mockRejectedValueOnce({ status: 403, reason: 'MARKET_PLAN_LOCKED' })
+    const w = mount(HostedMarket, {
+      props: { view: makeView(), apply: () => true, currentKind: 'agy_pro', name: 'test agy' },
+      global: { plugins: [i18n], stubs: { Teleport: true } }
+    })
+    await w.get('[data-testid=market-change-plan]').trigger('click')
+    await w.get('[data-testid=market-plan-opt-agy_ultra] input').setValue(true)
+    await w.get('dialog[open] [data-testid=confirm-dialog-confirm]').trigger('click')
+    await flushPromises()
+    const err = w.get('[data-testid=market-error]').text()
+    expect(err).toContain('这个号的订阅类型已被锁定')
+    expect(err).toContain('请联系站点管理员')
   })
 
   it('shows the cooldown notice while plan change is in cooldown', () => {
@@ -157,6 +209,22 @@ describe('HostedMarket owner self-service plan change', () => {
     await flushPromises()
     expect(w.get('[data-testid=market-error]').text()).not.toContain('套餐刚改过')
     expect(w.get('[data-testid=market-error]').text()).toContain('暂未开放')
+  })
+
+  it('keeps the change-type button when the sole available option differs from the current plan', () => {
+    const w = mount(HostedMarket, {
+      props: {
+        view: makeView({
+          plan: 'agy_pro',
+          available_plan_kinds: [{ kind: 'agy_ultra', market_plan: 'agy_ultra' }]
+        }),
+        apply: () => true,
+        currentKind: 'agy_pro',
+        name: 'test agy'
+      },
+      global: { plugins: [i18n], stubs: { Teleport: true } }
+    })
+    expect(w.find('[data-testid=market-change-plan]').exists()).toBe(true)
   })
 
   it('reloads the market view automatically once next_plan_change_at expires', () => {
